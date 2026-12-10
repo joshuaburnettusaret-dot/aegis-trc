@@ -562,6 +562,80 @@ check('taxonomy seeded (8 asset classes)', refData?.length === 8);
   check('customers cannot see the platform overview', (ovA ?? []).length === 0);
 }
 
+// Data protection: retention, export, organisation deletion with grace period, account deletion.
+{
+  const { error: vRet } = await vera.client.rpc('set_retention', { p_tenant: tA, p_events: 400, p_findings: 400, p_runs: 400 });
+  check('viewers cannot change retention', !!vRet);
+  const { error: tooShort } = await alice.client.rpc('set_retention', { p_tenant: tA, p_events: 30, p_findings: 400, p_runs: 400 });
+  check('retention below 90 days is refused', !!tooShort);
+  const { error: aRet } = await alice.client.rpc('set_retention', { p_tenant: tA, p_events: 365, p_findings: 730, p_runs: 730 });
+  check('owner sets retention', !aRet, aRet?.message);
+  const old = new Date(Date.now() - 400 * 86400000).toISOString();
+  const { data: oldEv, error: oldErr } = await alice.client.from('canonical_events').insert({
+    tenant_id: tA, entity_id: ent?.id, event_type: 'TEF', bucket_key: 'EXT_WEB:LEGACY_UNSUPPORTED',
+    canonical_tier: 'High', source_system: 'retention-test', occurred_at: old,
+  }).select('id').single();
+  check('old event inserted for the retention test', !oldErr, oldErr?.message);
+  const { error: userRun } = await alice.client.rpc('run_data_lifecycle');
+  check('customers cannot run the lifecycle job', !!userRun);
+  const { data: lc, error: lcErr } = await admin.rpc('run_data_lifecycle');
+  check('lifecycle job runs', !lcErr && typeof lc?.events === 'number', lcErr?.message);
+  const { data: evLeft } = await alice.client.from('canonical_events').select('id').eq('tenant_id', tA);
+  const leftIds = (evLeft ?? []).map((r) => r.id);
+  check('retention deletes old events and keeps recent ones', !leftIds.includes(oldEv?.id) && leftIds.includes(ev?.id), JSON.stringify(leftIds));
+
+  const vExp = await api(`/v1/tenants/${tA}/export`, vera.token);
+  check('only owners can export', vExp.status === 403, String(vExp.status));
+  const bExp = await api(`/v1/tenants/${tA}/export`, bob.token);
+  check('outsiders cannot export', bExp.status === 403, String(bExp.status));
+  const exp = await api(`/v1/tenants/${tA}/export`, alice.token);
+  const ej = exp.json ?? {};
+  check('owner export holds the organisation data', exp.status === 200 && ej.tenant?.id === tA && ej.assets?.some((a) => a.id === asset?.id)
+    && ej.members?.length >= 2 && Array.isArray(ej.audit_events) && ej.connectors !== undefined, `${exp.status} ${Object.keys(ej).join(',')}`);
+  const strays = Object.values(ej).filter(Array.isArray).flat().filter((r) => r && r.tenant_id && r.tenant_id !== tA);
+  check('export holds no other organisation rows', strays.length === 0, `${strays.length}`);
+  const { data: expAudit } = await alice.client.from('audit_events').select('id').eq('tenant_id', tA).eq('action', 'data_exported');
+  check('exports are audited', (expAudit ?? []).length === 1);
+
+  const dora = await makeUser('dora');
+  const { data: tD } = await dora.client.rpc('create_tenant', { p_name: `D ${run}`, p_slug: `d-${run}` });
+  await dora.client.from('entities').insert({ tenant_id: tD, name: 'D entity' });
+  const soleOwner = await api('/v1/me/delete', dora.token, { confirm: 'DELETE' });
+  check('sole owner cannot delete their account', soleOwner.status === 409, `${soleOwner.status} ${soleOwner.json?.error}`);
+  const { error: wrongName } = await dora.client.rpc('request_tenant_deletion', { p_tenant: tD, p_confirm_name: 'wrong' });
+  check('organisation deletion needs the exact name', !!wrongName);
+  const { error: bobDel } = await bob.client.rpc('request_tenant_deletion', { p_tenant: tD, p_confirm_name: `D ${run}` });
+  check('outsiders cannot delete an organisation', !!bobDel);
+  const { data: dueAt, error: reqErr } = await dora.client.rpc('request_tenant_deletion', { p_tenant: tD, p_confirm_name: `D ${run}` });
+  const days = (new Date(dueAt).getTime() - Date.now()) / 86400000;
+  check('deletion is scheduled 14 days ahead', !reqErr && days > 13.9 && days < 14.1, reqErr?.message ?? String(dueAt));
+  const { error: cancelErr } = await dora.client.rpc('cancel_tenant_deletion', { p_tenant: tD });
+  check('owner can cancel during the grace period', !cancelErr, cancelErr?.message);
+  await dora.client.rpc('request_tenant_deletion', { p_tenant: tD, p_confirm_name: `D ${run}` });
+  const noConfirm = await api('/v1/me/delete', dora.token, { confirm: 'yes' });
+  check('account deletion needs typed confirmation', noConfirm.status === 400);
+  await admin.from('tenants').update({ deletion_due_at: new Date(Date.now() - 60000).toISOString() }).eq('id', tD);
+  await admin.rpc('run_data_lifecycle');
+  const { data: dGone } = await admin.from('tenants').select('id').eq('id', tD);
+  const { data: dEnt } = await admin.from('entities').select('id').eq('tenant_id', tD);
+  const { data: dLog } = await admin.from('tenant_deletions').select('tenant_name,row_counts').eq('tenant_id', tD);
+  check('organisation and its data are deleted after the grace period', (dGone ?? []).length === 0 && (dEnt ?? []).length === 0);
+  check('deletion is logged for the platform', dLog?.[0]?.tenant_name === `D ${run}`, JSON.stringify(dLog));
+  const { data: dlA } = await alice.client.from('tenant_deletions').select('tenant_id');
+  check('customers cannot read the deletion log', (dlA ?? []).length === 0);
+
+  // Vera (viewer in A) deletes her account: membership gone, sign-in refused, audit keeps the event.
+  const veraDel = await api('/v1/me/delete', vera.token, { confirm: 'DELETE' });
+  check('member deletes their own account', veraDel.status === 204, `${veraDel.status} ${JSON.stringify(veraDel.json)}`);
+  const { data: rosterAfter } = await alice.client.rpc('tenant_roster', { p_tenant: tA });
+  check('deleted account leaves the organisation', !(rosterAfter ?? []).some((m) => m.email === vera.email), JSON.stringify(rosterAfter?.map((m) => m.email)));
+  const again = createClient(url, anonKey, opts);
+  const { error: reSign } = await again.auth.signInWithPassword({ email: vera.email, password: 'irrelevant' });
+  check('deleted account cannot sign in', !!reSign);
+  const { data: accAudit } = await alice.client.from('audit_events').select('id').eq('tenant_id', tA).eq('action', 'account_deleted');
+  check('account deletion is audited', (accAudit ?? []).length === 1);
+}
+
 // Gateway and API defaults
 const page = await fetch(`${url}/`);
 const csp = page.headers.get('content-security-policy') ?? '';

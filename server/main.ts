@@ -527,6 +527,100 @@ app.delete('/api/v1/sso-connections/:id', requireUser, async (req: AuthedRequest
   }
 });
 
+// ---------------------------------------------------------------------------
+// Data protection (GDPR art. 15/20 export, art. 17 erasure). Retention and organisation deletion
+// are database functions (migration 114); the daily job below applies them.
+// ---------------------------------------------------------------------------
+/** Tenant tables in the export, read with the owner's own session so row-level security applies. */
+const EXPORT_TABLES = [
+  'entities', 'assets', 'asset_aliases', 'scenarios', 'simulation_runs', 'findings', 'canonical_events',
+  'risk_runs', 'loss_events', 'cost_estimates', 'cost_lines', 'cost_actuals', 'cost_estimate_runs',
+  'model_parameters', 'connectors', 'sso_connections', 'currency_change_requests', 'audit_events',
+] as const;
+const EXPORT_PAGE = 1000;
+
+app.get('/api/v1/tenants/:id/export', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const tenantId = String(req.params.id);
+  if (!z.string().guid().safeParse(tenantId).success) return res.status(400).json({ error: 'invalid organisation id' });
+  if (rateLimited(user.id, 'export', 5)) return res.status(429).json({ error: 'too many exports; try again in a few minutes' });
+  let started = false;
+  try {
+    const m = await membership(user, tenantId);
+    if (!m || m.role !== 'owner') return res.status(403).json({ error: 'only owners can export the organisation' });
+    const [tenant] = await db.request<unknown[]>(`/tenants?id=eq.${tenantId}`, { token: user.token });
+    const members = await db.request<unknown[]>('/rpc/tenant_roster', { token: user.token, method: 'POST', body: { p_tenant: tenantId } });
+    await db.request('/audit_events', {
+      method: 'POST', prefer: 'return=minimal',
+      body: { tenant_id: tenantId, actor_id: user.id, action: 'data_exported', target_type: 'tenants', target_id: tenantId, details: { tables: EXPORT_TABLES.length + 2 } },
+    });
+    log(`export of tenant ${tenantId} by ${user.id}`);
+
+    const day = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="aegis-trc-export-${day}.json"`);
+    res.setHeader('Cache-Control', 'no-store');
+    started = true;
+    res.write(`{"format":"aegis-trc-export/1","exported_at":${JSON.stringify(new Date().toISOString())},`);
+    res.write(`"tenant":${JSON.stringify(tenant ?? null)},"members":${JSON.stringify(members)}`);
+    for (const table of EXPORT_TABLES) {
+      res.write(`,${JSON.stringify(table)}:[`);
+      let after: string | number | undefined;
+      let first = true;
+      for (;;) {
+        const cursor = after === undefined ? '' : `&id=gt.${encodeURIComponent(String(after))}`;
+        const rows = await db.request<Array<{ id: string | number }>>(
+          `/${table}?tenant_id=eq.${tenantId}${cursor}&order=id.asc&limit=${EXPORT_PAGE}`, { token: user.token });
+        for (const row of rows) {
+          res.write((first ? '' : ',') + JSON.stringify(row));
+          first = false;
+        }
+        if (rows.length < EXPORT_PAGE) break;
+        after = rows[rows.length - 1].id;
+      }
+      res.write(']');
+    }
+    res.end('}');
+  } catch (e) {
+    if (started) { log(`export ${tenantId} failed midway: ${(e as Error).message}`); return res.destroy(); }
+    fail(res, e, 'export');
+  }
+});
+
+/** Deletes the caller's own account. Refused while they are the only owner of an organisation. */
+app.post('/api/v1/me/delete', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  if (req.body?.confirm !== 'DELETE') return res.status(400).json({ error: 'type DELETE to confirm' });
+  if (rateLimited(user.id, 'account', 5)) return res.status(429).json({ error: 'too many attempts; try again later' });
+  try {
+    const sole = await db.request<Array<{ tenant_id: string; name: string }>>(
+      '/rpc/sole_owned_tenants', { method: 'POST', body: { p_user: user.id } });
+    if (sole.length) {
+      return res.status(409).json({
+        error: `you are the only owner of ${sole.map((t) => t.name).join(', ')}. Make another member an owner, or delete the organisation first.`,
+        tenants: sole,
+      });
+    }
+    const memberships = await db.request<Array<{ tenant_id: string }>>(
+      `/tenant_members?user_id=eq.${user.id}&select=tenant_id`, { method: 'DELETE', prefer: 'return=representation' });
+    if (memberships.length) {
+      await db.request('/audit_events', {
+        method: 'POST', prefer: 'return=minimal',
+        body: memberships.map((r) => ({ tenant_id: r.tenant_id, actor_id: user.id, action: 'account_deleted', target_type: 'user', target_id: user.id, details: {} })),
+      });
+    }
+    await gotrue.deleteUser(user.id);
+    log(`account ${user.id} deleted (left ${memberships.length} organisations)`);
+    res.status(204).end();
+  } catch (e) {
+    if (e instanceof GoTrueError) {
+      log(`gotrue ${e.status} ${e.code}: ${e.message}`);
+      return res.status(502).json({ error: 'the sign-in service could not delete the account' });
+    }
+    fail(res, e, 'account deletion');
+  }
+});
+
 app.use('/api', (_req: Request, res: Response) => res.status(404).json({ error: 'not found' }));
 
 // Errors never echo stack traces or file paths to the caller.
@@ -566,6 +660,16 @@ async function scheduledRisk() {
   } catch (e) { log(`scheduled risk: ${(e as Error).message}`); }
 }
 setInterval(() => void scheduledRisk(), 6 * 60 * 60 * 1000).unref();
+
+// Data lifecycle: organisations past their deletion grace period, then retention. Daily, first run after 10 minutes.
+const dataLifecycle = async () => {
+  try {
+    const r = await db.request<Record<string, number>>('/rpc/run_data_lifecycle', { method: 'POST', body: {} });
+    log(`data lifecycle: ${JSON.stringify(r)}`);
+  } catch (e) { log(`data lifecycle: ${(e as Error).message}`); }
+};
+setTimeout(() => void dataLifecycle(), 10 * 60 * 1000).unref();
+setInterval(() => void dataLifecycle(), 24 * 60 * 60 * 1000).unref();
 
 // Connector syncs: every 15 minutes for each enabled connector.
 if (/^[0-9a-f]{64}$/i.test(CONNECTOR_KEY)) {

@@ -20,6 +20,7 @@ import { OrganisationSettings, CurrencyApprovals } from '@/components/crq/Organi
 import { ModelParametersPanel, ParameterApprovals } from '@/components/crq/ModelParameters';
 import { OrganisationProfile } from '@/components/crq/OrganisationProfile';
 import { SignInSecurity } from '@/components/auth/TwoFactor';
+import { DataPrivacy, DeletionBanner } from '@/components/crq/DataPrivacy';
 import { SsoPanel } from '@/components/auth/SsoPanel';
 import { IncidentLosses } from '@/components/crq/IncidentLosses';
 import { TenantSwitcher } from '@/components/crq/TenantSwitcher';
@@ -99,6 +100,7 @@ export default function Dashboard() {
         </div>
 
         {/* Main Content Tabs */}
+        <DeletionBanner />
         <Suspense fallback={<p className="text-slate-400">Loading…</p>}>
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
           <TabsList className="grid w-full grid-cols-12 bg-slate-800/50 border border-slate-700">
@@ -210,6 +212,7 @@ export default function Dashboard() {
             <CurrencyApprovals />
             <ModelParametersPanel />
             <ParameterApprovals />
+            <DataPrivacy />
           </TabsContent>
         </Tabs>
         </Suspense>

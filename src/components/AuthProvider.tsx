@@ -13,6 +13,11 @@ export interface TenantMembership {
   base_currency: 'USD' | 'EUR';
   rollout_status: 'onboarding' | 'active';
   require_mfa?: boolean;
+  /** Set when an owner has asked for the organisation to be deleted (after a 14-day grace period). */
+  deletion_due_at?: string | null;
+  retention_events_days?: number;
+  retention_findings_days?: number;
+  retention_runs_days?: number;
 }
 
 /** Two-factor state of the current session. */

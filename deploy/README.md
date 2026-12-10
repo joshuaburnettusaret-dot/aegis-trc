@@ -39,6 +39,14 @@ Then open `SITE_URL` and sign in. Optional walkthrough data: `./seed-demo.sh adm
 - **Two-factor sign-in (TOTP).** Anyone can add an authenticator app under Access Control. An owner can require it for the whole organisation; members without it then see no data until they set it up (enforced in the database). Platform admins (`app_metadata.platform_admin`) always need a two-factor session. A user who loses their phone: a platform admin removes the factor with the GoTrue admin API (`DELETE /auth/v1/admin/users/{id}/factors/{factor_id}`).
 - **SSO (SAML 2.0: Entra ID, Okta, others).** `gen-keys.sh` creates `SAML_PRIVATE_KEY` and sets `SAML_ENABLED=true`. Give the customer's identity-provider admin the Entity ID, Reply URL (ACS) and metadata URL shown in Access Control (`SITE_URL/auth/v1/sso/saml/...`). A platform admin then adds the customer's IdP metadata and email domains in Admin console → Security, after confirming the customer owns those domains. People from those domains join the organisation on first sign-in with the chosen default role (an existing password member keeps their role). GoTrue keeps SSO accounts separate from password accounts.
 
+## Data protection (export, deletion, retention)
+
+- Export: owners download all of their organisation's records as one JSON file (Configuration, Data & privacy; `GET /api/v1/tenants/:id/export`). Connector credentials are never included. Each export is audited.
+- Organisation deletion: an owner types the organisation name; everything (including its audit log) is deleted 14 days later unless an owner cancels. Platform admins can read `tenant_deletions` (name, who asked, row counts).
+- Account deletion: `POST /api/v1/me/delete` removes the user's memberships and soft-deletes the sign-in (email replaced by a hash; the user id stays in audit records). Refused while the user is the only owner of an organisation.
+- Retention: per organisation, 90 to 3650 days (default 730) for telemetry events, resolved findings and run history; below 365 days needs an owner. The API applies retention and due deletions daily (`run_data_lifecycle`, logged in `retention_runs`).
+- Backups still hold deleted data until they age out: `BACKUP_KEEP_DAYS` on the server and `OFFSITE_KEEP_DAYS` off-host. State these periods in your privacy notice.
+
 ## Risk engine and currency
 
 - The `api` service runs FAIR Monte Carlo simulations (`POST /api/v1/simulations`) and is the only writer of simulation results. It needs outbound HTTPS to `www.ecb.europa.eu` to refresh the EUR/USD reference rate every 6 hours. Without a stored rate, runs that need a USD/EUR conversion return a clear error; same-currency runs still work.

@@ -139,7 +139,8 @@ const costEstimates: Row[] = [{
   created_at: iso(5 * day), updated_at: iso(5 * day),
 }];
 
-const tenant: Row = { id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', is_demo: true, base_currency: 'EUR', rollout_status: 'onboarding', industry_naics: null, employee_band: null };
+const tenant: Row = { id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', is_demo: true, base_currency: 'EUR', rollout_status: 'onboarding', industry_naics: null, employee_band: null,
+  deletion_due_at: null, retention_events_days: 730, retention_findings_days: 730, retention_runs_days: 730 };
 
 const finding = (n: number, ref: string, cve: string | null, title: string, cvss: number | null, native: string | null, exploit: boolean) => {
   const a = A(ref);
@@ -259,7 +260,9 @@ function rpc(fn: string, args: Row = {}): Promise<Result> {
   switch (fn) {
     case 'my_tenants':
       return ok([{ tenant_id: TENANT, name: tenant.name, slug: tenant.slug, role: 'owner', is_demo: true,
-        base_currency: tenant.base_currency, rollout_status: tenant.rollout_status }]);
+        base_currency: tenant.base_currency, rollout_status: tenant.rollout_status, deletion_due_at: tenant.deletion_due_at,
+        retention_events_days: tenant.retention_events_days, retention_findings_days: tenant.retention_findings_days,
+        retention_runs_days: tenant.retention_runs_days }]);
     case 'set_reporting_currency':
       if (tenant.rollout_status !== 'onboarding') return no('rollout is complete: submit a currency change request for approval');
       logAudit('update', 'tenants', TENANT, { base_currency: { from: tenant.base_currency, to: args.p_currency } });
@@ -314,6 +317,23 @@ function rpc(fn: string, args: Row = {}): Promise<Result> {
     case 'claim_sso_membership':
     case 'platform_tenants':
       return ok([]);
+    case 'set_retention':
+      tenant.retention_events_days = args.p_events;
+      tenant.retention_findings_days = args.p_findings;
+      tenant.retention_runs_days = args.p_runs;
+      logAudit('retention_changed', 'tenants', TENANT, { events_days: args.p_events, findings_days: args.p_findings, runs_days: args.p_runs });
+      return ok();
+    case 'request_tenant_deletion': {
+      if (args.p_confirm_name !== tenant.name) return no('type the organisation name exactly to confirm');
+      tenant.deletion_due_at = new Date(Date.now() + 14 * 86400000).toISOString();
+      logAudit('deletion_requested', 'tenants', TENANT, { due_at: tenant.deletion_due_at });
+      return ok(tenant.deletion_due_at);
+    }
+    case 'cancel_tenant_deletion':
+      if (!tenant.deletion_due_at) return no('no deletion is scheduled');
+      tenant.deletion_due_at = null;
+      logAudit('deletion_cancelled', 'tenants', TENANT, {});
+      return ok();
     case 'set_require_mfa':
       return Promise.resolve({ data: null, error: { message: 'Preview only: two-factor sign-in needs the real service' } });
     default:
@@ -466,6 +486,7 @@ export async function previewApi(path: string, body: unknown): Promise<unknown> 
   if (path === '/v1/risk-runs') return previewRisk('manual');
   if (path === '/v1/ingest') return previewIngest(body);
   if (path === '/v1/invitations') throw new Error('Preview only: invitations need the real service');
+  if (path === '/v1/me/delete') throw new Error('Preview only: account deletion needs the real service');
   if (path !== '/v1/simulations') throw new Error('Preview: not available');
   const req = RunRequestSchema.parse(body);
   const sc = scenarios.find((x) => x.id === req.scenario_id);

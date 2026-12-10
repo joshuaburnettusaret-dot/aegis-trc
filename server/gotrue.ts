@@ -52,6 +52,14 @@ export class GoTrueAdmin {
     return link;
   }
 
+  /**
+   * Deletes an account. Soft delete: GoTrue removes the identities and sessions and replaces the
+   * email and phone with one-way hashes, so audit records that name the user id stay consistent.
+   */
+  deleteUser(id: string) {
+    return this.call<unknown>(`/admin/users/${encodeURIComponent(id)}`, 'DELETE', { should_soft_delete: true });
+  }
+
   listSsoProviders() {
     return this.call<{ items: SsoProvider[] }>('/admin/sso/providers', 'GET').then((r) => r.items ?? []);
   }
