@@ -1,6 +1,6 @@
 # Self-hosted deployment
 
-Runs AEGIS-TRC on one Docker host (VPS or on-prem): Supabase Postgres, GoTrue auth, PostgREST, a migration runner, nightly backups, and the web app behind nginx on a single origin.
+Runs AEGIS-TRC on one Docker host (VPS or on-prem): Supabase Postgres, GoTrue auth, PostgREST, a migration runner, the risk-engine API, nightly backups, and the web app behind nginx on a single origin.
 
 ## First install
 
@@ -24,6 +24,13 @@ Then open `SITE_URL` and sign in. Optional walkthrough data: `./seed-demo.sh adm
 - Keep `.env` secret. Rotating `JWT_SECRET` requires regenerating `ANON_KEY` and `SERVICE_ROLE_KEY` and signs everyone out.
 - Upgrades: `git pull && docker compose up -d --build`.
 
+## Risk engine and currency
+
+- The `api` service runs FAIR Monte Carlo simulations (`POST /api/v1/simulations`) and is the only writer of simulation results. It needs outbound HTTPS to `www.ecb.europa.eu` to refresh the EUR/USD reference rate every 6 hours. Without a stored rate, runs that need a USD/EUR conversion return a clear error; same-currency runs still work.
+- Each organisation's reporting currency (USD or EUR) is set by `bootstrap.sh` and can be changed in Configuration while the organisation is onboarding. After an owner completes rollout, a change needs approval from a different owner or an Aegis platform admin.
+- Make a user a platform admin (sees and decides currency requests for all organisations):
+  `docker compose exec db psql -U postgres -c "update auth.users set raw_app_meta_data = raw_app_meta_data || '{\"platform_admin\": true}' where email = 'you@aegis.example'"` then sign out and in again.
+
 ## Tests
 
-`tests/stack/rls-isolation.mjs` checks tenant isolation and roles against a running stack (`set -a; . deploy/.env; node tests/stack/rls-isolation.mjs`). CI runs it on every push.
+`tests/stack/rls-isolation.mjs` checks tenant isolation, roles, the simulation API and the currency approval workflow (49 checks) against a running stack (`set -a; . deploy/.env; node tests/stack/rls-isolation.mjs`). CI runs it on every push.
