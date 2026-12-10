@@ -13,7 +13,9 @@ export interface FieldSpec {
 export type AdapterBatch =
   /** snapshot: a full export; open findings from this source not seen in it are resolved after the sync. */
   | { kind: 'vulnerability'; records: unknown[]; scanned_asset_refs?: string[]; snapshot?: boolean }
-  | { kind: 'detection'; records: unknown[] };
+  | { kind: 'detection'; records: unknown[] }
+  /** CMDB / asset inventory: class and business criticality from the system of record. */
+  | { kind: 'inventory'; records: unknown[] };
 
 export interface PullContext {
   config: Record<string, string>;

@@ -338,7 +338,9 @@ function previewRisk(trigger: 'ingest' | 'manual' | 'schedule') {
 }
 
 function previewIngest(body: unknown) {
-  const req = IngestRequest.parse(body);
+  const parsed = IngestRequest.parse(body);
+  if (parsed.kind === 'inventory') throw new Error('Preview: inventory imports need the deployed server');
+  const req = parsed;
   let created = 0; let events = 0; let duplicates = 0;
   for (const r of req.records) {
     let a = tables.assets.find((x) => x.entity_id === req.entity_id && x.external_ref === r.asset_ref);

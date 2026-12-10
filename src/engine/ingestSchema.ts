@@ -35,10 +35,17 @@ export const DetectionRecord = z.object({
   cvss: z.number().min(0).max(10).optional().nullable(),
   detected_at: iso,
 });
+/** CMDB / asset inventory: classification and business criticality from the system of record (GRL 5: CMDB outranks vendor tags). */
+export const InventoryRecord = z.object({
+  ...AssetHint,
+  criticality: z.enum(['critical', 'high', 'medium', 'low']).optional().nullable(),
+});
 export const IngestRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('vulnerability'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
     records: z.array(VulnerabilityRecord).max(5000), scanned_asset_refs: z.array(ref).max(20000).optional() }),
   z.object({ kind: z.literal('detection'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
     records: z.array(DetectionRecord).max(5000) }),
+  z.object({ kind: z.literal('inventory'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
+    records: z.array(InventoryRecord).max(5000) }),
 ]);
 export type IngestRequest = z.infer<typeof IngestRequest>;

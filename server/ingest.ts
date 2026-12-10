@@ -85,6 +85,34 @@ export async function ingest(db: Postgrest, tenantId: string, req: IngestRequest
   let unrecognised = 0;
   let resolved = 0;
 
+  if (req.kind === 'inventory') {
+    // Apply the system of record's class and criticality; analysts' manual assignments are never overwritten.
+    const groups = new Map<string, string[]>();
+    for (const r of req.records) {
+      const a = byRef.get(r.asset_ref);
+      if (!a || (!r.asset_class && !r.criticality)) continue;
+      const key = JSON.stringify([r.asset_class ?? null, r.criticality ?? null]);
+      groups.set(key, [...(groups.get(key) ?? []), a.id]);
+    }
+    let updated = 0;
+    for (const [key, ids] of groups) {
+      const [cls, crit] = JSON.parse(key) as [string | null, string | null];
+      for (const part of chunks([...new Set(ids)])) {
+        // Only rows that actually change, so an unchanged CMDB does not trigger a recalculation every sync.
+        const differs = [cls ? `asset_class.neq.${cls}` : '', crit ? `criticality.neq.${crit}` : '', 'assignment_source.neq.cmdb'].filter(Boolean).join(',');
+        const rows = await db.request<unknown[]>(`/assets?id=in.(${part.join(',')})&assignment_source=neq.manual&or=(${differs})&select=id`, {
+          method: 'PATCH', prefer: 'return=representation',
+          body: { ...(cls ? { asset_class: cls } : {}), ...(crit ? { criticality: crit } : {}), assignment_source: 'cmdb', confidence_flag: 'high' } });
+        updated += rows.length;
+      }
+    }
+    const summary = { kind: req.kind, source_system: req.source_system, records: req.records.length, events: 0, duplicates: 0,
+      assets_created: created, assets_updated: updated, monitoring_only: 0, unrecognised_severity: 0, resolved: 0, crosswalk_version: CROSSWALK_VERSION };
+    await db.request('/audit_events', { method: 'POST', prefer: 'return=minimal', body: {
+      tenant_id: tenantId, actor_id: userId, action: 'ingest', target_type: 'telemetry_batch', target_id: req.entity_id, details: { ...summary, connector_id: connectorId ?? null } } });
+    return summary;
+  }
+
   if (req.kind === 'vulnerability') {
     const refs = req.records.map((r) => r.finding_id);
     const prior = new Map<string, string>();

@@ -263,6 +263,11 @@ const { data: bobAlias } = await bob.client.from('asset_aliases').select('id').e
 check("bob cannot read alice's asset aliases", (bobAlias ?? []).length === 0);
 const { error: aliasWrite } = await ana.client.from('asset_aliases').insert({ tenant_id: tA, entity_id: ent?.id, asset_id: asset?.id, external_ref: 'x', source_system: 'x' });
 check('users cannot create aliases directly', !!aliasWrite);
+const inv = { kind: 'inventory', entity_id: ent?.id, source_system: 'Stack CMDB', records: [{ asset_ref: 'srv-legacy-1', criticality: 'critical' }] };
+const inv1 = await api('/v1/ingest', ana.token, inv);
+check('CMDB inventory sets business criticality', inv1.status === 201 && inv1.json?.assets_updated === 1, JSON.stringify(inv1.json)?.slice(0, 200));
+const inv2 = await api('/v1/ingest', ana.token, inv);
+check('unchanged CMDB inventory updates nothing', inv2.json?.assets_updated === 0, JSON.stringify(inv2.json)?.slice(0, 200));
 const { data: fnd } = await vera.client.from('findings').select('cve,canonical_tier,control_outcome').eq('tenant_id', tA);
 check('findings mapped by crosswalk', (fnd ?? []).some((f) => f.cve === 'CVE-2024-6387' && f.canonical_tier === 'High' && f.control_outcome === 'failed'));
 const { data: bobFnd } = await bob.client.from('findings').select('id').eq('tenant_id', tA);

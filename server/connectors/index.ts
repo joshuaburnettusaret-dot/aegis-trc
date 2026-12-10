@@ -24,11 +24,16 @@ import { defenderForCloud } from './defenderForCloud';
 import { wiz } from './wiz';
 import { prismaCloud } from './prismaCloud';
 import { awsSecurityHub } from './awsSecurityHub';
+import { paloAltoFirewall, fortigate } from './firewalls';
+import { entraIdProtection, okta, proofpointTap } from './identityEmail';
+import { serviceNow, jiraAssets } from './itsm';
 
 export const ADAPTERS: Adapter[] = [microsoftSentinel, microsoftDefender, crowdstrike, sentinelOne, cortexXdr, trendVisionOne,
   splunk, qradar, googleSecOps, elastic,
   tenable, qualys, rapid7,
-  defenderForCloud, wiz, prismaCloud, awsSecurityHub];
+  defenderForCloud, wiz, prismaCloud, awsSecurityHub,
+  paloAltoFirewall, fortigate, entraIdProtection, okta, proofpointTap,
+  serviceNow, jiraAssets];
 export const adapterFor = (kind: string) => ADAPTERS.find((a) => a.kind === kind);
 
 export function describeAdapters() {
@@ -75,7 +80,7 @@ export async function syncConnector(db: Postgrest, key: string, connectorId: str
   if (!s) throw new ConnectorError(409, 'connector has no stored credentials');
   const [tenant] = await db.request<Array<{ is_demo: boolean }>>(`/tenants?id=eq.${c.tenant_id}&select=is_demo`);
   const started = new Date();
-  const totals = { batches: 0, records: 0, events: 0, duplicates: 0, assets_created: 0 };
+  const totals = { batches: 0, records: 0, events: 0, duplicates: 0, assets_created: 0, assets_updated: 0 };
   try {
     const ctx = { config: c.config, secret: open<Record<string, string>>(s.secret, key), since: c.last_sync_at ? new Date(c.last_sync_at) : null, fetch, log, checkHost: assertCustomerHost };
     let snapshot = false;
@@ -86,6 +91,7 @@ export async function syncConnector(db: Postgrest, key: string, connectorId: str
         const req = IngestRequest.parse({ ...batch, records: part, entity_id: c.entity_id, source_system: `${adapter.vendor} ${adapter.product}` });
         const r = await ingest(db, c.tenant_id, req, userId, !!tenant?.is_demo, c.id);
         totals.batches++; totals.records += r.records; totals.events += r.events; totals.duplicates += r.duplicates; totals.assets_created += r.assets_created;
+        totals.assets_updated += (r as { assets_updated?: number }).assets_updated ?? 0;
       }
     }
     if (snapshot) {
@@ -95,10 +101,10 @@ export async function syncConnector(db: Postgrest, key: string, connectorId: str
         { method: 'PATCH', prefer: 'return=representation', body: { status: 'resolved', resolved_at: new Date().toISOString() } });
       if (gone.length) { totals.events += gone.length; log(`connector ${c.id}: ${gone.length} findings no longer reported, marked resolved`); }
     }
-    const msg = `${totals.events} new events from ${totals.records} records (${totals.duplicates} duplicates, ${totals.assets_created} new assets)`;
+    const msg = `${totals.events} new events from ${totals.records} records (${totals.duplicates} duplicates, ${totals.assets_created} new assets${totals.assets_updated ? `, ${totals.assets_updated} assets updated from the CMDB` : ''})`;
     await db.request(`/connectors?id=eq.${c.id}`, { method: 'PATCH', prefer: 'return=minimal',
       body: { last_sync_at: started.toISOString(), last_status: 'ok', last_message: msg } });
-    if (totals.events > 0) await recomputeRisk(db, c.tenant_id, 'ingest', userId).catch((e) => log(`risk after sync: ${(e as Error).message}`));
+    if (totals.events > 0 || totals.assets_updated > 0 || totals.assets_created > 0) await recomputeRisk(db, c.tenant_id, 'ingest', userId).catch((e) => log(`risk after sync: ${(e as Error).message}`));
     return { ...totals, message: msg };
   } catch (e) {
     const message = (e as Error).message.slice(0, 500);
