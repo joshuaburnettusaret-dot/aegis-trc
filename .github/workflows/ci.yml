@@ -27,3 +27,31 @@ jobs:
         run: pnpm exec jest
       - name: Lint (report only until the backlog is cleared)
         run: pnpm exec eslint . || true
+
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Start self-hosted stack
+        working-directory: deploy
+        run: |
+          cp .env.example .env
+          ./gen-keys.sh >> .env
+          sed -i 's/^MAILER_AUTOCONFIRM=false/MAILER_AUTOCONFIRM=true/' .env
+          docker compose up -d --build --wait db auth rest web
+      - name: Tenant isolation tests
+        run: |
+          set -a; . deploy/.env; set +a
+          node tests/stack/rls-isolation.mjs
+      - name: Stack logs on failure
+        if: failure()
+        working-directory: deploy
+        run: docker compose logs --tail 200

@@ -10,3 +10,5 @@ logs/
 *.log
 gitleaks-report.json
 .DS_Store
+deploy/.env
+deploy/backups/

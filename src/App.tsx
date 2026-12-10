@@ -5,11 +5,13 @@ import Dashboard from '@/pages/Index';
 import ManagementConsole from '@/pages/ManagementConsole';
 import { AdminDashboard } from '@/components/admin/AdminDashboard';
 import { TrustPage } from '@/components/pages/TrustPage';
+import { ResetPassword } from '@/components/ResetPassword';
+import { NoTenant } from '@/components/NoTenant';
 import { Toaster } from 'sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
 function AppRoutes() {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, tenants } = useAuth();
 
   if (isLoading) {
     return (
@@ -19,27 +21,24 @@ function AppRoutes() {
     );
   }
 
-  // Public routes that don't require authentication
   return (
     <Routes>
       <Route path="/trust" element={<TrustPage />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
       {!user ? (
         <Route path="*" element={<LoginForm />} />
       ) : (
         <>
-          {user.role === 'admin' && (
+          {/* Vendor-side consoles: platform operators only (app_metadata.platform_admin). */}
+          {user.isPlatformAdmin && (
             <>
               <Route path="/admin" element={<AdminDashboard />} />
-              <Route path="*" element={<Navigate to="/admin" replace />} />
-            </>
-          )}
-          {user.role === 'manager' && (
-            <>
               <Route path="/management" element={<ManagementConsole />} />
-              <Route path="*" element={<Navigate to="/management" replace />} />
             </>
           )}
-          {user.role === 'user' && (
+          {tenants.length === 0 ? (
+            <Route path="*" element={user.isPlatformAdmin ? <Navigate to="/admin" replace /> : <NoTenant />} />
+          ) : (
             <>
               <Route path="/" element={<Dashboard />} />
               <Route path="/dashboard" element={<Dashboard />} />

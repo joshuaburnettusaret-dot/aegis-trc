@@ -4,35 +4,41 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { User, Settings } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import { toast } from 'sonner';
 
 export function LoginForm() {
-  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [activeTab, setActiveTab] = useState('user');
-  const { signIn, isLoading } = useAuth();
+  const [submitting, setSubmitting] = useState(false);
+  const [mode, setMode] = useState<'signin' | 'reset'>('signin');
+  const { signIn, sendPasswordReset } = useAuth();
   const navigate = useNavigate();
 
-  const handleSubmit = async (e: React.FormEvent, role: 'user' | 'manager') => {
+  const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    if (!username || !password) {
-      toast.error('Please enter both username and password');
+    if (!email || !password) {
+      toast.error('Enter your email and password');
       return;
     }
-
-    const success = await signIn(username, password, role);
-    
-    if (!success) {
-      toast.error('Invalid credentials');
-    }
+    setSubmitting(true);
+    const error = await signIn(email.trim(), password);
+    setSubmitting(false);
+    if (error) toast.error('Sign-in failed. Check your email and password.');
   };
 
-  const handleTrustPageClick = () => {
-    navigate('/trust');
+  const handleReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email) {
+      toast.error('Enter your email');
+      return;
+    }
+    setSubmitting(true);
+    await sendPasswordReset(email.trim());
+    setSubmitting(false);
+    // Same message whether or not the account exists.
+    toast.success('If that account exists, a reset link is on its way.');
+    setMode('signin');
   };
 
   return (
@@ -43,105 +49,56 @@ export function LoginForm() {
             <img src="/assets/icononly_transparent_nobuffer.png" alt="Aegis TRC Logo" className="h-8 w-8" />
             <h1 className="text-2xl font-bold text-white">Aegis TRC</h1>
           </div>
-          <CardTitle className="text-white">Sign In</CardTitle>
+          <CardTitle className="text-white">{mode === 'signin' ? 'Sign In' : 'Reset password'}</CardTitle>
           <CardDescription className="text-slate-400">
-            Access your cyber risk dashboard
+            {mode === 'signin' ? 'Access your cyber risk dashboard' : 'We will email you a reset link'}
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-            <TabsList className="grid w-full grid-cols-2 bg-slate-700/50">
-              <TabsTrigger value="user" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
-                <User className="h-4 w-4 mr-2" />
-                User Login
-              </TabsTrigger>
-              <TabsTrigger value="manager" className="data-[state=active]:bg-purple-600 data-[state=active]:text-white">
-                <Settings className="h-4 w-4 mr-2" />
-                Manager Login
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="user" className="space-y-4">
-              <form onSubmit={(e) => handleSubmit(e, 'user')} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="username" className="text-blue-600">Username</Label>
-                  <Input
-                    id="username"
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    className="bg-slate-700/50 border-slate-600 text-white"
-                    placeholder="Enter your username"
-                    disabled={isLoading}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="password" className="text-blue-600">Password</Label>
-                  <Input
-                    id="password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="bg-slate-700/50 border-slate-600 text-white"
-                    placeholder="Enter your password"
-                    disabled={isLoading}
-                  />
-                </div>
-                <Button 
-                  type="submit" 
-                  className="w-full bg-blue-600 hover:bg-blue-700"
-                  disabled={isLoading}
-                >
-                  {isLoading ? 'Signing in...' : 'Sign In to Dashboard'}
-                </Button>
-              </form>
-            </TabsContent>
-
-            <TabsContent value="manager" className="space-y-4">
-              <form onSubmit={(e) => handleSubmit(e, 'manager')} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="manager-username" className="text-blue-600">Manager Username</Label>
-                  <Input
-                    id="manager-username"
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    className="bg-slate-700/50 border-slate-600 text-white"
-                    placeholder="Enter manager username"
-                    disabled={isLoading}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="manager-password" className="text-blue-600">Manager Password</Label>
-                  <Input
-                    id="manager-password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="bg-slate-700/50 border-slate-600 text-white"
-                    placeholder="Enter manager password"
-                    disabled={isLoading}
-                  />
-                </div>
-                <Button 
-                  type="submit" 
-                  className="w-full bg-purple-600 hover:bg-purple-700"
-                  disabled={isLoading}
-                >
-                  {isLoading ? 'Signing in...' : 'Access Management Console'}
-                </Button>
-              </form>
-            </TabsContent>
-          </Tabs>
-
-          {/* Trust & Compliance Button - Added to match existing button styles */}
-          <div className="mt-4">
-            <Button 
-              onClick={handleTrustPageClick}
-              className="w-full bg-slate-600 hover:bg-slate-700 text-white"
-            >
-              Trust & Compliance
+          <form onSubmit={mode === 'signin' ? handleSignIn : handleReset} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="email" className="text-blue-400">Email</Label>
+              <Input
+                id="email"
+                type="email"
+                autoComplete="username"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="bg-slate-700/50 border-slate-600 text-white"
+                placeholder="you@organisation.org"
+                disabled={submitting}
+              />
+            </div>
+            {mode === 'signin' && (
+              <div className="space-y-2">
+                <Label htmlFor="password" className="text-blue-400">Password</Label>
+                <Input
+                  id="password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="bg-slate-700/50 border-slate-600 text-white"
+                  disabled={submitting}
+                />
+              </div>
+            )}
+            <Button type="submit" className="w-full bg-blue-600 hover:bg-blue-700" disabled={submitting}>
+              {submitting ? 'Please wait…' : mode === 'signin' ? 'Sign in' : 'Send reset link'}
             </Button>
+          </form>
+
+          <div className="mt-4 flex items-center justify-between text-sm">
+            <button
+              type="button"
+              className="text-slate-400 hover:text-white"
+              onClick={() => setMode(mode === 'signin' ? 'reset' : 'signin')}
+            >
+              {mode === 'signin' ? 'Forgot password?' : 'Back to sign in'}
+            </button>
+            <button type="button" className="text-slate-400 hover:text-white" onClick={() => navigate('/trust')}>
+              Trust & Compliance
+            </button>
           </div>
         </CardContent>
       </Card>
