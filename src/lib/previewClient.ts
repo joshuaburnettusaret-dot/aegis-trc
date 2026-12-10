@@ -7,6 +7,7 @@
 import { buildRunRecord, FairInputsSchema, RunRequestSchema } from '@/engine/scenario';
 import { newSeed } from '@/engine/random';
 import { starterBucketInput } from '@/engine/starterPriors';
+import { buildCostRunRecord, EstimateItemsSchema } from '@/engine/costing';
 
 type Row = Record<string, any>;
 
@@ -105,6 +106,30 @@ const scenarios: Row[] = [
   scenario(2, 'Finance', 'Treasury portal compromise', ['EXT_WEB:PATCH_MANAGED', 'IDENTITY_INFRA:EDR_COVERED']),
 ];
 
+const costLine = (n: number, component: string, name: string, unit: string, low: number, high: number, source: string) => ({
+  id: id('9', n), tenant_id: TENANT, entity_id: null, component, name, unit, currency: 'EUR', quote_low: low, quote_high: high,
+  quote_source: source, notes: null, is_demo: true, created_at: iso(15 * day),
+});
+const costLines: Row[] = [
+  costLine(1, 'labor', 'Senior security engineer', 'hour', 38, 75, 'Demo: illustrative local vendor quotes'),
+  costLine(2, 'hardware', 'Replacement application server', 'server', 6500, 11000, 'Demo: illustrative list prices'),
+  costLine(3, 'licensing', 'EDR agent', 'seat-year', 28, 52, 'Demo: illustrative vendor quote'),
+  costLine(4, 'facilities', 'Colocation rack space', 'rack-month', 450, 900, 'Demo: illustrative provider pricing'),
+];
+const costActuals: Row[] = [55, 61, 58].map((c, n) => ({
+  id: id('8', n + 1), tenant_id: TENANT, cost_line_id: costLines[0].id, unit_cost: c, quantity: 40 + n * 10, currency: 'EUR',
+  incurred_on: iso((40 - n * 10) * day).slice(0, 10), document_type: 'invoice', source_ref: `DEMO-INV-${n + 1}`, created_at: iso((40 - n * 10) * day),
+}));
+const costEstimates: Row[] = [{
+  id: id('7', 1), tenant_id: TENANT, entity_id: E('Fund'), name: 'Replace unsupported claims servers', description: null, is_demo: true,
+  items: [
+    { cost_line_id: costLines[0].id, quantity_low: 160, quantity_high: 400 },
+    { cost_line_id: costLines[1].id, quantity_low: 3, quantity_high: 3 },
+    { cost_line_id: costLines[2].id, quantity_low: 150, quantity_high: 150 },
+  ],
+  created_at: iso(5 * day), updated_at: iso(5 * day),
+}];
+
 const tenant: Row = { id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', is_demo: true, base_currency: 'EUR', rollout_status: 'onboarding' };
 
 const tables: Record<string, Row[]> = {
@@ -120,6 +145,10 @@ const tables: Record<string, Row[]> = {
   simulation_runs: [],
   audit_events: audit,
   fx_rates: [],
+  cost_lines: costLines,
+  cost_actuals: costActuals,
+  cost_estimates: costEstimates,
+  cost_estimate_runs: [],
 };
 
 type Result = { data: any; error: { message: string } | null };
@@ -241,6 +270,7 @@ const emit = (event: string) => listeners.forEach((cb) => cb(event, session));
 
 /** Preview stand-in for the API service: runs the same FAIR engine in the browser. */
 export async function previewApi(path: string, body: unknown): Promise<unknown> {
+  if (path === '/v1/cost-runs') return previewCostRun(body as Row);
   if (path !== '/v1/simulations') throw new Error('Preview: not available');
   const req = RunRequestSchema.parse(body);
   const sc = scenarios.find((x) => x.id === req.scenario_id);
@@ -258,6 +288,25 @@ export async function previewApi(path: string, body: unknown): Promise<unknown> 
   });
   const saved = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...row };
   tables.simulation_runs.push(saved);
+  return saved;
+}
+
+function previewCostRun(body: Row) {
+  const est = tables.cost_estimates.find((e) => e.id === body.estimate_id);
+  if (!est) throw new Error('estimate not found');
+  const items = EstimateItemsSchema.parse(est.items);
+  const lines = tables.cost_lines.filter((l) => items.some((i) => i.cost_line_id === l.id)) as any[];
+  const to = tenant.base_currency;
+  const fx = [...new Set(lines.map((l) => l.currency))].filter((c) => c !== to)
+    .map((c) => ({ from: c, to, rate: c === 'EUR' ? 1.08 : 1 / 1.08, date: new Date().toISOString().slice(0, 10), source: 'preview illustrative rate (not ECB)' }));
+  const actualsCount: Record<string, number> = {};
+  for (const a of tables.cost_actuals) actualsCount[a.cost_line_id] = (actualsCount[a.cost_line_id] ?? 0) + 1;
+  const { row } = buildCostRunRecord({
+    tenantId: TENANT, estimateId: est.id, userId: USER.id, items, lines, reporting: to, fx: fx as any, actualsCount,
+    iterations: Number(body.iterations ?? 10000), seed: newSeed(), isDemo: true,
+  });
+  const saved = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...row };
+  tables.cost_estimate_runs.push(saved);
   return saved;
 }
 

@@ -11,6 +11,7 @@ import { AssetInventory } from '@/components/crq/AssetInventory';
 import { EventsView, EventsTable } from '@/components/crq/EventsView';
 import { MembersPanel } from '@/components/crq/MembersPanel';
 import { AuditLogView } from '@/components/crq/AuditLogView';
+import { CostingWorkspace } from '@/components/crq/CostingWorkspace';
 import { ScenarioWorkspace } from '@/components/crq/ScenarioWorkspace';
 import { OrganisationSettings, CurrencyApprovals } from '@/components/crq/OrganisationSettings';
 import { TenantSwitcher } from '@/components/crq/TenantSwitcher';
@@ -95,7 +96,7 @@ export default function Dashboard() {
         {/* Main Content Tabs */}
         <Suspense fallback={<p className="text-slate-400">Loading…</p>}>
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <TabsList className="grid w-full grid-cols-10 bg-slate-800/50 border border-slate-700">
+          <TabsList className="grid w-full grid-cols-11 bg-slate-800/50 border border-slate-700">
             <TabsTrigger value="overview" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
               Overview
             </TabsTrigger>
@@ -107,6 +108,9 @@ export default function Dashboard() {
             </TabsTrigger>
             <TabsTrigger value="crq" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
               CRQ Analytics
+            </TabsTrigger>
+            <TabsTrigger value="costing" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
+              Costing
             </TabsTrigger>
             <TabsTrigger value="debt" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
               Tech Debt
@@ -186,6 +190,10 @@ export default function Dashboard() {
                 </div>
               </div>
             </div>
+          </TabsContent>
+
+          <TabsContent value="costing">
+            <CostingWorkspace />
           </TabsContent>
 
           <TabsContent value="debt" className="space-y-6">
