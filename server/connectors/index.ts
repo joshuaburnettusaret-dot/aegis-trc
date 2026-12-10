@@ -17,9 +17,13 @@ import { splunk } from './splunk';
 import { qradar } from './qradar';
 import { elastic } from './elastic';
 import { googleSecOps } from './googleSecOps';
+import { tenable } from './tenable';
+import { qualys } from './qualys';
+import { rapid7 } from './rapid7';
 
 export const ADAPTERS: Adapter[] = [microsoftSentinel, microsoftDefender, crowdstrike, sentinelOne, cortexXdr, trendVisionOne,
-  splunk, qradar, googleSecOps, elastic];
+  splunk, qradar, googleSecOps, elastic,
+  tenable, qualys, rapid7];
 export const adapterFor = (kind: string) => ADAPTERS.find((a) => a.kind === kind);
 
 export function describeAdapters() {

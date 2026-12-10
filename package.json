@@ -58,6 +58,7 @@
     "date-fns": "^2.30.0",
     "express": "^4.21.2",
     "express-session": "^1.18.2",
+    "fast-xml-parser": "^5.12.1",
     "ioredis": "^5.8.2",
     "isomorphic-dompurify": "^2.9.0",
     "jspdf": "^4.1.0",
