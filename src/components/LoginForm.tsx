@@ -100,11 +100,9 @@ export function LoginForm() {
             >
               {mode === 'signin' ? 'Forgot password?' : 'Back to sign in'}
             </button>
-            {!IS_PREVIEW && (
-              <button type="button" className="text-slate-400 hover:text-white" onClick={() => navigate('/trust')}>
-                Trust & Compliance
-              </button>
-            )}
+            <button type="button" className="text-slate-400 hover:text-white" onClick={() => navigate('/trust')}>
+              Security
+            </button>
           </div>
         </CardContent>
       </Card>

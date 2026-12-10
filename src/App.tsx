@@ -30,8 +30,7 @@ function AppRoutes() {
 
   return (
     <Routes>
-      {/* Trust page content is unverified generator output; kept out of the preview. */}
-      {!IS_PREVIEW && <Route path="/trust" element={<TrustPage />} />}
+      <Route path="/trust" element={<TrustPage />} />
       <Route path="/reset-password" element={<ResetPassword />} />
       {!user ? (
         <Route path="*" element={<LoginForm />} />

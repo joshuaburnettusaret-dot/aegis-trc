@@ -148,12 +148,7 @@ If keys are compromised:
 
 ### Compliance
 
-This implementation supports:
-
-- **SOC 2 Type II**: Proper key management and rotation
-- **ISO 27001**: Information security management
-- **PCI DSS**: If handling payment data
-- **GDPR**: Data protection requirements
+Key management and rotation practices here are intended to help an operator meet the key-management controls found in frameworks such as SOC 2 and ISO 27001. AEGIS-TRC itself holds no SOC 2, ISO 27001 or other third-party certification.
 
 ### Contact
 
