@@ -38,7 +38,14 @@ server {
         return 403 '{"error":"signup_disabled","msg":"Accounts are created by invitation or single sign-on."}';
     }
 
-    location ~ ^/auth/v1/(token|recover|sso)$ {
+    # The auth admin API (service key only) is for the API service on the internal network, never the internet.
+    location ^~ /auth/v1/admin/ {
+        default_type application/json;
+        return 404 '{"error":"not_found"}';
+    }
+
+    # Password sign-in, recovery, SSO start, email links and two-factor codes share the per-address limit.
+    location ~ ^/auth/v1/(token|recover|sso|verify|factors/[^/]+/(challenge|verify))$ {
         limit_req zone=auth_login burst=20 nodelay;
         error_page 429 = @auth_rate_limited;
         rewrite ^/auth/v1/(.*)$ /$1 break;

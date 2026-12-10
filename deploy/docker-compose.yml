@@ -106,6 +106,8 @@ services:
     environment:
       PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
       PGRST_DB_SCHEMAS: public
+      # No schema description for anonymous callers (it would list every table and function).
+      PGRST_OPENAPI_MODE: disabled
       PGRST_DB_MAX_ROWS: 1000
       PGRST_DB_ANON_ROLE: anon
       PGRST_JWT_SECRET: ${JWT_SECRET}

@@ -14,7 +14,14 @@ if (!anonKey || !serviceKey) {
 }
 
 const opts = { auth: { persistSession: false, autoRefreshToken: false } };
-const admin = createClient(url, serviceKey, opts);
+// The gateway refuses the auth admin API; the test reaches GoTrue directly (published on localhost for tests only).
+const authAdminUrl = (process.env.AUTH_ADMIN_URL ?? 'http://127.0.0.1:9999').replace(/\/+$/, '');
+const adminFetch = (input, init) => {
+  const u = typeof input === 'string' ? input : input.url;
+  const direct = u.startsWith(`${url}/auth/v1/admin/`) ? `${authAdminUrl}${u.slice(`${url}/auth/v1`.length)}` : u;
+  return fetch(direct, init);
+};
+const admin = createClient(url, serviceKey, { ...opts, global: { fetch: adminFetch } });
 const run = randomUUID().slice(0, 8);
 let failures = 0;
 
@@ -653,6 +660,12 @@ if (process.env.STATUS_TOKEN) {
   check('monitoring status reports each dependency', [200, 503].includes(st.status) && Array.isArray(sj.checks)
     && sj.checks.some((c) => c.name === 'database' && c.status === 'ok'), JSON.stringify(sj).slice(0, 200));
 }
+const adminViaGateway = await fetch(`${url}/auth/v1/admin/users`, { headers: { apikey: serviceKey, authorization: `Bearer ${serviceKey}` } });
+check('auth admin API is not reachable through the gateway', adminViaGateway.status === 404, String(adminViaGateway.status));
+const openapi = await fetch(`${url}/rest/v1/`, { headers: { apikey: anonKey } });
+check('database schema description is not published', openapi.status !== 200, String(openapi.status));
+const anonTable = await fetch(`${url}/rest/v1/sso_connections?select=id`, { headers: { apikey: anonKey, authorization: `Bearer ${anonKey}` } });
+check('anonymous callers have no table access', anonTable.status === 401 || anonTable.status === 403, String(anonTable.status));
 const selfSignup = await fetch(`${url}/auth/v1/signup`, { method: 'POST', headers: { 'content-type': 'application/json', apikey: anonKey },
   body: JSON.stringify({ email: `self-${run}@example.test`, password: 'self-signup-password' }) });
 check('self sign-up is closed at the gateway', selfSignup.status === 403);

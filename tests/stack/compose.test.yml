@@ -1,0 +1,6 @@
+# Test-only overlay: publishes the auth service on localhost so the stack test can use the admin API,
+# which the gateway refuses. Never use this file in production.
+services:
+  auth:
+    ports:
+      - "127.0.0.1:9999:9999"
