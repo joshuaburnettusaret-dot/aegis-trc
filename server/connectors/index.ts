@@ -5,6 +5,7 @@ import { recomputeRisk } from '../risk';
 import { IngestRequest } from '../../src/engine/ingestSchema';
 import { open, seal } from './crypto';
 import type { Adapter } from './types';
+import { assertCustomerHost } from './http';
 
 import { microsoftDefender } from './microsoftDefender';
 import { microsoftSentinel } from './microsoftSentinel';
@@ -12,8 +13,13 @@ import { crowdstrike } from './crowdstrike';
 import { sentinelOne } from './sentinelone';
 import { cortexXdr } from './cortexXdr';
 import { trendVisionOne } from './trendVisionOne';
+import { splunk } from './splunk';
+import { qradar } from './qradar';
+import { elastic } from './elastic';
+import { googleSecOps } from './googleSecOps';
 
-export const ADAPTERS: Adapter[] = [microsoftSentinel, microsoftDefender, crowdstrike, sentinelOne, cortexXdr, trendVisionOne];
+export const ADAPTERS: Adapter[] = [microsoftSentinel, microsoftDefender, crowdstrike, sentinelOne, cortexXdr, trendVisionOne,
+  splunk, qradar, googleSecOps, elastic];
 export const adapterFor = (kind: string) => ADAPTERS.find((a) => a.kind === kind);
 
 export function describeAdapters() {
@@ -38,7 +44,7 @@ export async function createConnector(db: Postgrest, key: string, args: {
   const secret = adapter.secretSchema.safeParse(args.secret);
   if (!config.success || !secret.success) throw new ConnectorError(400, 'connection details are incomplete');
   try {
-    await adapter.test({ config: config.data, secret: secret.data, since: null, fetch, log: args.log });
+    await adapter.test({ config: config.data, secret: secret.data, since: null, fetch, log: args.log, checkHost: assertCustomerHost });
   } catch (e) {
     throw new ConnectorError(422, `could not connect with these credentials: ${(e as Error).message}`);
   }
@@ -62,7 +68,7 @@ export async function syncConnector(db: Postgrest, key: string, connectorId: str
   const started = new Date();
   const totals = { batches: 0, records: 0, events: 0, duplicates: 0, assets_created: 0 };
   try {
-    const ctx = { config: c.config, secret: open<Record<string, string>>(s.secret, key), since: c.last_sync_at ? new Date(c.last_sync_at) : null, fetch, log };
+    const ctx = { config: c.config, secret: open<Record<string, string>>(s.secret, key), since: c.last_sync_at ? new Date(c.last_sync_at) : null, fetch, log, checkHost: assertCustomerHost };
     let snapshot = false;
     for await (const batch of adapter.pull(ctx)) {
       if (batch.kind === 'vulnerability' && batch.snapshot) snapshot = true;

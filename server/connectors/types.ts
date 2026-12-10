@@ -22,6 +22,8 @@ export interface PullContext {
   since: Date | null;
   fetch: typeof fetch;
   log: (msg: string) => void;
+  /** Re-checks a customer-hosted URL's resolved address before use (set by the sync service). */
+  checkHost?: (url: string) => Promise<void>;
 }
 
 export interface Adapter {

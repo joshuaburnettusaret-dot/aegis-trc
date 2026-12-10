@@ -76,3 +76,37 @@ export function alertsFrom(ctx: PullContext, now = Date.now()) {
   const days = Number(ctx.config.alert_days || 30);
   return ctx.since ? new Date(ctx.since.getTime() - 15 * 60_000) : new Date(now - days * DAY);
 }
+
+/**
+ * URL of a product the customer hosts (Splunk, QRadar, Elasticsearch). https only; never this platform's own containers
+ * (single-label names such as "rest" or "db"), localhost, or loopback / link-local / metadata addresses. LAN addresses
+ * are allowed because on-premises SIEMs live there. `assertCustomerHost` re-checks the resolved address at sync time.
+ */
+export function customerUrl(u: string) {
+  try {
+    const url = new URL(u);
+    if (url.protocol !== 'https:' || url.username || url.password) return false;
+    const h = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.internal')) return false;
+    if (isBlockedIp(h)) return false;
+    return h.includes('.') || h.includes(':');
+  } catch { return false; }
+}
+
+export function isBlockedIp(ip: string) {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(ip);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 127 || a === 0 || (a === 169 && b === 254);
+  }
+  const v6 = ip.toLowerCase();
+  return v6 === '::1' || v6 === '::' || v6.startsWith('fe80:') || v6.startsWith('::ffff:127.') || v6.startsWith('::ffff:169.254.');
+}
+
+export async function assertCustomerHost(u: string) {
+  const { lookup } = await import('node:dns/promises');
+  const host = new URL(u).hostname.replace(/^\[|\]$/g, '');
+  const addrs = await lookup(host, { all: true }).catch(() => []);
+  if (!addrs.length) throw new Error(`cannot resolve ${host}`);
+  if (addrs.some((a) => isBlockedIp(a.address))) throw new Error(`${host} resolves to a loopback or link-local address`);
+}

@@ -16,6 +16,8 @@ export { IngestRequest };
 interface AssetRow { id: string; external_ref: string | null; asset_class: string; primary_control: string }
 
 const chunks = <T>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
+/** Same rule as assets.host_key (migration 106): IPv4 kept whole, otherwise the short host name, lower case. */
+export const hostKeyOf = (name: string) => { const n = name.trim(); return /^\d{1,3}(\.\d{1,3}){3}$/.test(n) ? n : n.split('.')[0].toLowerCase(); };
 const quote = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
 /** Resolves asset refs to assets, creating unknown ones (GRL 5, 7: default class, UNMANAGED, low confidence). */
@@ -38,7 +40,7 @@ async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, 
   missing = refs.filter((r) => !existing.has(r));
   const keyOf = (r: string) => {
     const h = hints.find((x) => x.asset_ref === r)!;
-    return (h.asset_name ?? r.replace(/^(host|dns):/, '')).trim().split('.')[0].toLowerCase();
+    return hostKeyOf(h.asset_name ?? r.replace(/^(host|dns|ip):/, ''));
   };
   const wanted = [...new Set(missing.map(keyOf).filter((k) => k.length >= 2))];
   const byKey = new Map<string, AssetRow[]>();
