@@ -27,6 +27,17 @@ export interface RosterEntry {
 export interface InviteResult { outcome: 'added' | 'emailed' | 'link'; link?: string }
 export interface TaxonomyItem { id: string; definition: string }
 
+/** Reads every row in pages of 1,000 (the database API returns at most that many per request). */
+async function fetchAllPages<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>, max = 100_000) {
+  const out: T[] = [];
+  for (let from = 0; from < max; from += 1000) {
+    const rows = unwrap<T[]>(await page(from, from + 999));
+    out.push(...rows);
+    if (rows.length < 1000) break;
+  }
+  return out;
+}
+
 function unwrap<T>(res: { data: T | null; error: { message: string } | null }): T {
   if (res.error) throw new Error(res.error.message);
   return res.data as T;
@@ -46,7 +57,7 @@ export function useEntities() {
 export function useAssets() {
   const tenantId = useTenantId();
   return useQuery(['assets', tenantId], async () =>
-    unwrap<Asset[]>(await getSupabase().from('assets').select('*').eq('tenant_id', tenantId).order('name')),
+    fetchAllPages<Asset>((from, to) => getSupabase().from('assets').select('*').eq('tenant_id', tenantId!).order('name').order('id').range(from, to)),
     { enabled: !!tenantId });
 }
 

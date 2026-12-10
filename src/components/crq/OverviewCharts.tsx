@@ -94,11 +94,11 @@ export function EventsByTierCard() {
   const tenantId = useAuth().currentTenant?.tenant_id;
   const counts = useQuery(['events-by-tier', tenantId], async () => {
     const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-    const { data, error } = await getSupabase().from('canonical_events').select('canonical_tier')
-      .eq('tenant_id', tenantId).gte('occurred_at', since).limit(10000);
+    // Counted in the database: exact at any volume (a row list stops at 1,000).
+    const { data, error } = await getSupabase().rpc('events_by_tier', { p_tenant: tenantId, p_since: since });
     if (error) throw new Error(error.message);
     const c: Record<string, number> = {};
-    for (const r of (data ?? []) as Array<{ canonical_tier: string }>) c[r.canonical_tier] = (c[r.canonical_tier] ?? 0) + 1;
+    for (const r of (data ?? []) as Array<{ tier: string; events: number | string }>) c[r.tier] = Number(r.events);
     return TIERS.map((tier) => ({ tier, count: c[tier] ?? 0 }));
   }, { enabled: !!tenantId });
   const total = (counts.data ?? []).reduce((s, r) => s + r.count, 0);

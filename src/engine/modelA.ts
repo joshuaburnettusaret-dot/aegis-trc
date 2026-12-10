@@ -335,7 +335,13 @@ export interface AssetRisk {
  */
 export function assetRisks(buckets: BucketPosterior[], assets: ModelAsset[], findings: ModelFinding[], params: ModelParams, valueScale: number): AssetRisk[] {
   const byKey = new Map(buckets.map((b) => [b.key, b]));
-  const open = findings.filter((f) => f.status === 'open');
+  // Open findings grouped by asset once (a per-asset filter is assets x findings: seconds at enterprise size).
+  const openByAsset = new Map<string, ModelFinding[]>();
+  for (const f of findings) {
+    if (f.status !== 'open') continue;
+    const list = openByAsset.get(f.asset_id);
+    if (list) list.push(f); else openByAsset.set(f.asset_id, [f]);
+  }
   const out: AssetRisk[] = [];
   const valueOf = (a: ModelAsset) => (a.value != null && a.value > 0 ? a.value : params.loss.defaultValue[a.criticality] * valueScale);
   const bucketValue = new Map<string, number>();
@@ -347,7 +353,7 @@ export function assetRisks(buckets: BucketPosterior[], assets: ModelAsset[], fin
     const k = `${a.asset_class}:${a.primary_control}@${a.entity_id}`;
     const b = byKey.get(k);
     if (!b) continue;
-    const mine = open.filter((f) => f.asset_id === a.id);
+    const mine = openByAsset.get(a.id) ?? [];
     const failedFindings = mine.filter((f) => f.control_outcome === 'failed').length;
     const failed = failedFindings > 0;
     let reduction = 0;

@@ -206,6 +206,8 @@ class Query implements PromiseLike<Result> {
   in(col: string, vals: unknown[]) { this.filters.push((r) => vals.includes(r[col])); return this; }
   order(col: string, opts?: { ascending?: boolean }) { this.sort = { col, asc: opts?.ascending !== false }; return this; }
   limit(n: number) { this.max = n; return this; }
+  /** The preview holds a few dozen rows: one page is always the whole list. */
+  range(from: number, to: number) { this.max = from === 0 ? to + 1 : 0; return this; }
   single() { this.one = true; return this; }
   insert(p: Row | Row[]) { this.op = 'insert'; this.payload = p; return this; }
   update(p: Row) { this.op = 'update'; this.payload = p; return this; }
@@ -317,6 +319,19 @@ function rpc(fn: string, args: Row = {}): Promise<Result> {
     case 'claim_sso_membership':
     case 'platform_tenants':
       return ok([]);
+    case 'events_by_tier': {
+      const c: Record<string, number> = {};
+      for (const e of tables.canonical_events) if (String(e.occurred_at) >= String(args.p_since)) c[e.canonical_tier] = (c[e.canonical_tier] ?? 0) + 1;
+      return ok(Object.entries(c).map(([tier, events]) => ({ tier, events })));
+    }
+    case 'security_debt_counts': {
+      const open = tables.findings.filter((f) => f.status === 'open');
+      const ageOf = (f: Row) => Math.max(0, Math.floor((Date.now() - new Date(f.first_seen_at).getTime()) / 86400000));
+      const due: Record<string, number> = { Critical: args.p_critical, High: args.p_high, Medium: args.p_medium, Low: args.p_low };
+      const n = (pred: (a: number, f: Row) => boolean) => open.filter((f) => pred(ageOf(f), f)).length;
+      return ok([{ total: open.length, age_30: n((a) => a <= 30), age_90: n((a) => a > 30 && a <= 90), age_180: n((a) => a > 90 && a <= 180),
+        age_over: n((a) => a > 180), overdue: n((a, f) => a > (due[f.canonical_tier] ?? args.p_low)) }]);
+    }
     case 'set_retention':
       tenant.retention_events_days = args.p_events;
       tenant.retention_findings_days = args.p_findings;
@@ -353,7 +368,7 @@ function previewRisk(trigger: 'ingest' | 'manual' | 'schedule', override?: Model
     primary_control: a.primary_control, criticality: a.criticality, value: a.value_estimate ?? null, scanned: !!a.last_scanned_at }));
   const byId = new Map(assetsM.map((a) => [a.id, a]));
   const fs = tables.findings.map((f) => ({ id: f.id, asset_id: f.asset_id, cve: f.cve, title: f.title, canonical_tier: f.canonical_tier,
-    control_outcome: f.control_outcome, status: f.status, cvss: f.cvss }));
+    control_outcome: f.control_outcome, status: f.status, cvss: f.cvss, first_seen_at: f.first_seen_at }));
   const tef = tables.canonical_events.filter((e) => e.event_type === 'TEF' && (e.canonical_tier === 'Critical' || e.canonical_tier === 'High'))
     .map((e) => { const a = byId.get(e.asset_id); const [c, k] = e.bucket_key.split(':'); return { entity_id: e.entity_id, asset_class: a?.asset_class ?? c, primary_control: a?.primary_control ?? k, occurred_at: e.occurred_at }; });
   const P = override ?? previewParamsInForce();
@@ -383,7 +398,7 @@ function previewRisk(trigger: 'ingest' | 'manual' | 'schedule', override?: Model
       assets: risks.map((r) => ({ ...r, name: byId.get(r.asset_id)?.name ?? '' })),
       findings: open.map((f) => {
         const r = red.get(f.asset_id);
-        return { id: f.id, asset_id: f.asset_id, asset_name: byId.get(f.asset_id)?.name ?? '', cve: f.cve, title: f.title, canonical_tier: f.canonical_tier,
+        return { id: f.id, asset_id: f.asset_id, asset_name: byId.get(f.asset_id)?.name ?? '', cve: f.cve, title: f.title, canonical_tier: f.canonical_tier, first_seen_at: f.first_seen_at,
           control_outcome: f.control_outcome, cvss: f.cvss, riskShare: f.control_outcome === 'failed' && r?.failedFindings ? r.reductionIfRemediated / r.failedFindings : 0 };
       }).sort((x, y) => y.riskShare - x.riskShare),
       failedFindings: open.filter((f) => f.control_outcome === 'failed').length,

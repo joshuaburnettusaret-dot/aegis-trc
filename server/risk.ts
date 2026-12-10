@@ -21,14 +21,26 @@ import { newSeed } from '../src/engine/random';
 type Currency = 'USD' | 'EUR';
 const PAGE = 1000;
 
+/** Every row of a (service-role) query: the first page tells the total, the rest load four at a time. Needs a stable `order`. */
 async function all<T>(db: Postgrest, path: string): Promise<T[]> {
-  const out: T[] = [];
-  for (let offset = 0; ; offset += PAGE) {
-    const sep = path.includes('?') ? '&' : '?';
-    const rows = await db.request<T[]>(`${path}${sep}limit=${PAGE}&offset=${offset}`);
-    out.push(...rows);
-    if (rows.length < PAGE) return out;
+  const sep = path.includes('?') ? '&' : '?';
+  const first = await db.requestCounted<T[]>(`${path}${sep}limit=${PAGE}&offset=0`);
+  const out: T[] = [...first.rows];
+  if (first.rows.length < PAGE) return out;
+  if (first.total == null) {
+    for (let offset = PAGE; ; offset += PAGE) {
+      const rows = await db.request<T[]>(`${path}${sep}limit=${PAGE}&offset=${offset}`);
+      out.push(...rows);
+      if (rows.length < PAGE) return out;
+    }
   }
+  const offsets: number[] = [];
+  for (let o = PAGE; o < first.total; o += PAGE) offsets.push(o);
+  for (let i = 0; i < offsets.length; i += 4) {
+    const pages = await Promise.all(offsets.slice(i, i + 4).map((o) => db.request<T[]>(`${path}${sep}limit=${PAGE}&offset=${o}`)));
+    for (const rows of pages) out.push(...rows);
+  }
+  return out;
 }
 
 /**
@@ -56,7 +68,32 @@ export class RiskError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-export async function recomputeRisk(db: Postgrest, tenantId: string, trigger: 'ingest' | 'manual' | 'schedule', userId: string | null) {
+type StoredRun = NonNullable<Awaited<ReturnType<typeof storeRun>>>;
+/**
+ * One recalculation per organisation at a time. Callers that arrive while one is running share the next
+ * one, which starts when it finishes and so sees all of their data. Under load this turns N concurrent
+ * imports into at most two runs instead of N.
+ */
+const running = new Map<string, Promise<StoredRun | null>>();
+const queued = new Map<string, Promise<StoredRun | null>>();
+
+export function recomputeRisk(db: Postgrest, tenantId: string, trigger: 'ingest' | 'manual' | 'schedule', userId: string | null): Promise<StoredRun | null> {
+  const waiting = queued.get(tenantId);
+  if (waiting) return waiting;
+  const current = running.get(tenantId);
+  const start = () => {
+    queued.delete(tenantId);
+    const p = storeRun(db, tenantId, trigger, userId).finally(() => { if (running.get(tenantId) === p) running.delete(tenantId); });
+    running.set(tenantId, p);
+    return p;
+  };
+  if (!current) return start();
+  const next = current.catch(() => null).then(start);
+  queued.set(tenantId, next);
+  return next;
+}
+
+async function storeRun(db: Postgrest, tenantId: string, trigger: 'ingest' | 'manual' | 'schedule', userId: string | null) {
   const row = await computeRisk(db, tenantId, trigger, userId);
   if (!row) return null;
   const [saved] = await db.request<Array<{ id: string; created_at: string }>>('/risk_runs?select=id,created_at', {
@@ -75,6 +112,16 @@ export async function computeRisk(
   const reporting = tenant.base_currency;
   const params = override ?? await loadParams(db, tenantId);
 
+  const since = new Date(Date.now() - params.tefWindowDays * 86_400_000).toISOString();
+  // The four tenant tables load side by side.
+  const findingsP = all<ModelFinding & { cvss: string | null; entity_id: string; source_system: string; first_seen_at: string; exploit_available: boolean }>(
+    db, `/findings?tenant_id=eq.${tenantId}&select=id,asset_id,entity_id,cve,title,canonical_tier,control_outcome,status,cvss,exploit_available,source_system,first_seen_at&order=id`);
+  const tefP = all<{ entity_id: string; asset_id: string | null; bucket_key: string; occurred_at: string }>(db,
+    `/canonical_events?tenant_id=eq.${tenantId}&event_type=eq.TEF&canonical_tier=in.(Critical,High)&occurred_at=gte.${since}&select=entity_id,asset_id,bucket_key,occurred_at&order=id`);
+  const lossP = all<{ asset_class: string; primary_amount: string; secondary_amount: string; currency: Currency }>(
+    db, `/loss_events?tenant_id=eq.${tenantId}&select=asset_class,primary_amount,secondary_amount,currency&order=id`);
+  // Avoid unhandled rejections if the asset load fails first.
+  for (const p of [findingsP, tefP, lossP]) p.catch(() => undefined);
   const rawAssets = await all<{
     id: string; entity_id: string; name: string; asset_class: string; primary_control: string; criticality: ModelAsset['criticality'];
     value_estimate: string | null; value_currency: Currency | null; last_scanned_at: string | null;
@@ -95,16 +142,13 @@ export async function computeRisk(
   }));
   const assetById = new Map(assets.map((a) => [a.id, a]));
 
-  const findingRows = await all<ModelFinding & { cvss: string | null; entity_id: string; source_system: string; first_seen_at: string; exploit_available: boolean }>(
-    db, `/findings?tenant_id=eq.${tenantId}&select=id,asset_id,entity_id,cve,title,canonical_tier,control_outcome,status,cvss,exploit_available,source_system,first_seen_at&order=id`);
+  const findingRows = await findingsP;
   // Public exploitation evidence (CISA KEV, FIRST EPSS) applied at compute time, so catalogue updates take effect without re-ingest.
   const intel = await loadIntel(db, findingRows.filter((f) => f.status === 'open' && f.cve).map((f) => f.cve!));
   const findings = findingRows.map((f) => enrichFinding({ ...f, cvss: f.cvss == null ? null : Number(f.cvss) },
     f.cve ? intel.get(f.cve.toUpperCase()) : undefined, params.exploitIntel.epssThreshold));
 
-  const since = new Date(Date.now() - params.tefWindowDays * 86_400_000).toISOString();
-  const tefRows = await all<{ entity_id: string; asset_id: string | null; bucket_key: string; occurred_at: string }>(db,
-    `/canonical_events?tenant_id=eq.${tenantId}&event_type=eq.TEF&canonical_tier=in.(Critical,High)&occurred_at=gte.${since}&select=entity_id,asset_id,bucket_key,occurred_at&order=id`);
+  const tefRows = await tefP;
   const tefEvents: ModelTefEvent[] = tefRows.map((e) => {
     const a = e.asset_id ? assetById.get(e.asset_id) : undefined;
     const [cls, ctl] = e.bucket_key.split(':');
@@ -113,17 +157,16 @@ export async function computeRisk(
 
   // Exposure starts when detection telemetry started for each entity.
   const observedSince: Record<string, string> = {};
-  for (const id of new Set(assets.map((a) => a.entity_id))) {
+  await Promise.all([...new Set(assets.map((a) => a.entity_id))].map(async (id) => {
     const first = await db.request<Array<{ occurred_at: string }>>(
       `/canonical_events?tenant_id=eq.${tenantId}&entity_id=eq.${id}&event_type=eq.TEF&select=occurred_at&order=occurred_at.asc&limit=1`);
     if (first[0]) observedSince[id] = first[0].occurred_at;
-  }
+  }));
   // Public breach-loss evidence (VCDB, 2025 USD) needs a USD rate into the reporting currency; without one it is left out.
   const usd = await latestRate(db, 'USD', reporting);
   const external = usd ? { lib: VCDB_LOSSES, profile: { industry: tenant.industry_naics, size: sizeGroup(tenant.employee_band) }, usdRate: usd.rate } : undefined;
   // The organisation's own incident losses (ITSM / finance), converted to the reporting currency.
-  const lossRows = await all<{ asset_class: string; primary_amount: string; secondary_amount: string; currency: Currency }>(
-    db, `/loss_events?tenant_id=eq.${tenantId}&select=asset_class,primary_amount,secondary_amount,currency&order=id`);
+  const lossRows = await lossP;
   const customerLosses = [];
   for (const l of lossRows) {
     if (!rates.has(l.currency)) {
@@ -151,7 +194,7 @@ export async function computeRisk(
     .map((f) => {
       const r = reductionByAsset.get(f.asset_id);
       const share = f.control_outcome === 'failed' && r && r.failedFindings > 0 ? r.reductionIfRemediated / r.failedFindings : 0;
-      return { id: f.id, asset_id: f.asset_id, asset_name: assetById.get(f.asset_id)?.name ?? '', cve: f.cve, title: f.title,
+      return { id: f.id, asset_id: f.asset_id, asset_name: assetById.get(f.asset_id)?.name ?? '', cve: f.cve, title: f.title, first_seen_at: f.first_seen_at,
         canonical_tier: f.canonical_tier, control_outcome: f.control_outcome, cvss: f.cvss, riskShare: share,
         exploit_basis: f.exploit_basis, kev: f.kev, kev_ransomware: f.kev_ransomware, epss: f.epss };
     })

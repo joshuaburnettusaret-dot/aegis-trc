@@ -21,47 +21,56 @@ const BANDS = [
   { label: 'Over 180 days', max: Infinity },
 ];
 
-interface OpenFinding { id: string; first_seen_at: string; canonical_tier: string; cve: string | null; title: string | null; asset_id: string }
+interface DebtCounts { total: number; age_30: number; age_90: number; age_180: number; age_over: number; overdue: number }
 
-export function useOpenFindings() {
+/** Open-finding counts computed in the database, so they stay exact at any size. */
+export function useDebtCounts() {
   const tenantId = useAuth().currentTenant?.tenant_id;
-  return useQuery(['open-findings', tenantId], async () => {
-    const { data, error } = await getSupabase().from('findings')
-      .select('id,first_seen_at,canonical_tier,cve,title,asset_id')
-      .eq('tenant_id', tenantId).eq('status', 'open').limit(20000);
+  return useQuery(['debt-counts', tenantId], async () => {
+    const { data, error } = await getSupabase().rpc('security_debt_counts', {
+      p_tenant: tenantId, p_critical: REMEDIATION_DAYS.Critical, p_high: REMEDIATION_DAYS.High,
+      p_medium: REMEDIATION_DAYS.Medium, p_low: REMEDIATION_DAYS.Low,
+    });
     if (error) throw new Error(error.message);
-    return (data ?? []) as OpenFinding[];
+    const r = ((data ?? []) as Array<Record<keyof DebtCounts, number | string>>)[0];
+    const n = (k: keyof DebtCounts) => Number(r?.[k] ?? 0);
+    return { total: n('total'), age_30: n('age_30'), age_90: n('age_90'), age_180: n('age_180'), age_over: n('age_over'), overdue: n('overdue') };
   }, { enabled: !!tenantId });
 }
 
+/**
+ * Counts come from the database; money comes from the latest risk run, which values the open findings
+ * that carry risk (up to 2,000, highest first). Findings it leaves out add nothing to the money figures.
+ */
 export function useSecurityDebt() {
-  const findings = useOpenFindings();
+  const counts = useDebtCounts();
   const run = useLatestRiskRun();
   return useMemo(() => {
     const now = Date.now();
-    const fromRun = new Map((run.data?.results.findings ?? []).map((f) => [f.id, f]));
-    const rows = (findings.data ?? []).map((f) => {
-      const age = Math.max(0, Math.floor((now - new Date(f.first_seen_at).getTime()) / 86_400_000));
+    const valued = (run.data?.results.findings ?? []).filter((f) => f.first_seen_at).map((f) => {
+      const age = Math.max(0, Math.floor((now - new Date(f.first_seen_at!).getTime()) / 86_400_000));
       const due = REMEDIATION_DAYS[f.canonical_tier] ?? 180;
-      const r = fromRun.get(f.id);
-      return { ...f, age, overdueBy: age - due, reduction: r?.riskShare ?? 0, asset_name: r?.asset_name ?? '', kev: !!r?.kev };
+      return { ...f, age, overdueBy: age - due, reduction: f.riskShare ?? 0, kev: !!f.kev };
     });
+    const c = counts.data;
+    const bandCounts = [c?.age_30 ?? 0, c?.age_90 ?? 0, c?.age_180 ?? 0, c?.age_over ?? 0];
     const bands = BANDS.map((b, i) => {
       const lo = i === 0 ? -1 : BANDS[i - 1].max;
-      const inBand = rows.filter((r) => r.age > lo && r.age <= b.max);
-      return { label: b.label, count: inBand.length, reduction: inBand.reduce((s, r) => s + r.reduction, 0) };
+      const inBand = valued.filter((r) => r.age > lo && r.age <= b.max);
+      return { label: b.label, count: bandCounts[i], reduction: inBand.reduce((s, r) => s + r.reduction, 0) };
     });
-    const overdue = rows.filter((r) => r.overdueBy > 0).sort((a, b) => b.reduction - a.reduction || b.overdueBy - a.overdueBy);
+    const overdue = valued.filter((r) => r.overdueBy > 0).sort((a, b) => b.reduction - a.reduction || b.overdueBy - a.overdueBy);
     return {
-      loading: findings.isLoading || run.isLoading,
+      loading: counts.isLoading || run.isLoading,
       currency: (run.data?.currency ?? 'USD') as 'USD' | 'EUR',
       runDate: run.data?.created_at ?? null,
-      total: rows.length,
+      total: c?.total ?? 0,
       bands,
       overdue,
+      overdueCount: c?.overdue ?? 0,
       overdueReduction: overdue.reduce((s, r) => s + r.reduction, 0),
     };
-  }, [findings.data, findings.isLoading, run.data, run.isLoading]);
+  }, [counts.data, counts.isLoading, run.data, run.isLoading]);
 }
 
 /** Tech Debt tab: open findings by age, and those past their remediation deadline, valued in money. */
@@ -75,7 +84,7 @@ export function SecurityDebt() {
     <div className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <Stat title="Open findings" value={d.total.toLocaleString()} note="Vulnerabilities and exposures not yet fixed" />
-        <Stat title="Past remediation deadline" value={d.overdue.length.toLocaleString()}
+        <Stat title="Past remediation deadline" value={d.overdueCount.toLocaleString()}
           note={`Critical ${REMEDIATION_DAYS.Critical} d, High ${REMEDIATION_DAYS.High} d, Medium ${REMEDIATION_DAYS.Medium} d, Low ${REMEDIATION_DAYS.Low} d (working defaults)`} />
         <Stat title="Loss avoidable by fixing overdue items" value={formatMoney(d.overdueReduction, d.currency)}
           note={d.runDate ? `Reduction in expected annual loss · risk run ${new Date(d.runDate).toLocaleDateString()}` : 'Calculate risk to value these'} />
@@ -114,7 +123,7 @@ export function SecurityDebt() {
           <CardDescription className="text-slate-400">The 50 overdue findings whose fix removes the most expected annual loss.</CardDescription>
         </CardHeader>
         <CardContent>
-          {d.overdue.length === 0 ? <p className="text-slate-300 text-sm">Nothing is past its remediation deadline.</p> : (
+          {d.overdueCount === 0 ? <p className="text-slate-300 text-sm">Nothing is past its remediation deadline.</p> : d.overdue.length === 0 ? <p className="text-slate-300 text-sm">Calculate risk to value the overdue findings.</p> : (
             <Table>
               <TableHeader>
                 <TableRow>

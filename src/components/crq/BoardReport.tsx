@@ -26,7 +26,7 @@ export function BoardReport() {
       isDemo: currentTenant.is_demo,
       run: run.data,
       history: history.data ?? [],
-      debt: debt.loading ? null : { total: debt.total, overdue: debt.overdue.length, overdueReduction: debt.overdueReduction },
+      debt: debt.loading ? null : { total: debt.total, overdue: debt.overdueCount, overdueReduction: debt.overdueReduction },
     });
   }, [run.data, history.data, debt, currentTenant]);
 

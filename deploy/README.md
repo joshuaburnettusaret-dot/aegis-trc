@@ -47,6 +47,21 @@ Then open `SITE_URL` and sign in. Optional walkthrough data: `./seed-demo.sh adm
 - Retention: per organisation, 90 to 3650 days (default 730) for telemetry events, resolved findings and run history; below 365 days needs an owner. The API applies retention and due deletions daily (`run_data_lifecycle`, logged in `retention_runs`).
 - Backups still hold deleted data until they age out: `BACKUP_KEEP_DAYS` on the server and `OFFSITE_KEEP_DAYS` off-host. State these periods in your privacy notice.
 
+## Capacity and load testing
+
+`tests/load/load-test.mjs` creates a throwaway organisation, imports scanner findings through the API, then runs a mixed workload of dashboard loads, telemetry imports and risk runs. It prints latency percentiles per operation and deletes everything at the end. Run it only against a test deployment, with the test overlay that publishes the auth service on localhost: `docker compose -f docker-compose.yml -f ../tests/stack/compose.test.yml up -d`.
+
+Result on 10 December 2026, on a 4-CPU, 16 GB development host running the whole stack, with 20 users, 2,000 assets and 20,000 findings for 2 minutes. These are indicative figures, not a service level.
+
+| Operation | p50 | p95 |
+| --- | --- | --- |
+| Dashboard reads (each query) | 20 to 190 ms | 170 to 600 ms |
+| Import of 50 detections (includes the risk recalculation) | 6.8 s | 9.1 s |
+| Risk run | 7.6 s | 9.7 s |
+| Risk run, idle system | 0.55 s | |
+
+Recalculations are limited to one per organisation at a time. Imports that arrive during a run share the next one.
+
 ## Risk engine and currency
 
 - The `api` service runs FAIR Monte Carlo simulations (`POST /api/v1/simulations`) and is the only writer of simulation results. It needs outbound HTTPS to `www.ecb.europa.eu` to refresh the EUR/USD reference rate every 6 hours. Without a stored rate, runs that need a USD/EUR conversion return a clear error; same-currency runs still work.

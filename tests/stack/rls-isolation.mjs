@@ -569,6 +569,20 @@ check('taxonomy seeded (8 asset classes)', refData?.length === 8);
   check('customers cannot see the platform overview', (ovA ?? []).length === 0);
 }
 
+// Server-side counts for the dashboard (exact past the 1,000-row response cap), under row-level security.
+{
+  const since = new Date(Date.now() - 30 * 86400000).toISOString();
+  const { data: tiersA } = await alice.client.rpc('events_by_tier', { p_tenant: tA, p_since: since });
+  const { data: tiersB } = await bob.client.rpc('events_by_tier', { p_tenant: tA, p_since: since });
+  check('event counts by tier for members only', (tiersA ?? []).length > 0 && (tiersB ?? []).length === 0, JSON.stringify(tiersA));
+  const debtArgs = { p_tenant: tA, p_critical: 15, p_high: 30, p_medium: 90, p_low: 180 };
+  const { data: debtA } = await alice.client.rpc('security_debt_counts', debtArgs);
+  const { data: debtB } = await bob.client.rpc('security_debt_counts', debtArgs);
+  const { count: openCount } = await alice.client.from('findings').select('id', { count: 'exact', head: true }).eq('tenant_id', tA).eq('status', 'open');
+  check('security debt counts match the open findings', Number(debtA?.[0]?.total) === openCount && openCount > 0, `${debtA?.[0]?.total} vs ${openCount}`);
+  check('security debt counts hide other organisations', Number(debtB?.[0]?.total) === 0, JSON.stringify(debtB));
+}
+
 // Data protection: retention, export, organisation deletion with grace period, account deletion.
 {
   const { error: vRet } = await vera.client.rpc('set_retention', { p_tenant: tA, p_events: 400, p_findings: 400, p_runs: 400 });

@@ -16,7 +16,7 @@ export interface RiskRun {
     buckets?: BucketPosterior[];
     entities?: Array<{ entity_id: string; p10: number; p50: number; p90: number; mean: number; buckets: number }>;
     assets?: Array<AssetRisk & { name: string }>;
-    findings?: Array<{ id: string; asset_id: string; asset_name: string; cve: string | null; title: string | null;
+    findings?: Array<{ id: string; asset_id: string; asset_name: string; cve: string | null; title: string | null; first_seen_at?: string;
       canonical_tier: string; control_outcome: 'failed' | 'held'; cvss: number | null; riskShare: number;
       exploit_basis?: 'scanner' | 'kev' | 'epss' | null; kev?: boolean; kev_ransomware?: boolean; epss?: number | null }>;
     customerLoss?: { incidents: number; bucketsUsing: number };

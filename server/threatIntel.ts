@@ -89,10 +89,14 @@ export async function refreshEpss(db: Postgrest, log: Log, only?: string[]) {
 export async function loadIntel(db: Postgrest, cves: string[]) {
   const out = new Map<string, { cve: string; kev: boolean; kev_ransomware: boolean; epss: number | null; epss_percentile: number | null }>();
   const list = [...new Set(cves.filter(isCve).map((c) => c.toUpperCase()))];
-  for (let i = 0; i < list.length; i += 150) {
-    const rows = await db.request<Array<{ cve: string; kev: boolean; kev_ransomware: boolean; epss: string | null; epss_percentile: string | null }>>(
-      `/cve_intel?cve=in.(${list.slice(i, i + 150).join(',')})&select=cve,kev,kev_ransomware,epss,epss_percentile`);
-    for (const r of rows) {
+  const chunks: string[][] = [];
+  for (let i = 0; i < list.length; i += 150) chunks.push(list.slice(i, i + 150));
+  // A few lookups at a time: thousands of CVEs one request after another took most of a risk run.
+  for (let i = 0; i < chunks.length; i += 6) {
+    const pages = await Promise.all(chunks.slice(i, i + 6).map((chunk) =>
+      db.request<Array<{ cve: string; kev: boolean; kev_ransomware: boolean; epss: string | null; epss_percentile: string | null }>>(
+        `/cve_intel?cve=in.(${chunk.join(',')})&select=cve,kev,kev_ransomware,epss,epss_percentile`)));
+    for (const r of pages.flat()) {
       out.set(r.cve, { ...r, epss: r.epss == null ? null : Number(r.epss), epss_percentile: r.epss_percentile == null ? null : Number(r.epss_percentile) });
     }
   }
