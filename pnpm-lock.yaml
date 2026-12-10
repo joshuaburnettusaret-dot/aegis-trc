@@ -168,6 +168,9 @@ importers:
       '@jest/globals':
         specifier: ^29.7.0
         version: 29.7.0
+      '@types/aws4':
+        specifier: ^1.11.6
+        version: 1.11.6
       '@types/express':
         specifier: ^4.17.25
         version: 4.17.25
@@ -216,6 +219,9 @@ importers:
       autoprefixer:
         specifier: ^10.4.16
         version: 10.7.1(postcss@8.5.34)
+      aws4:
+        specifier: ^1.13.2
+        version: 1.13.2
       c8:
         specifier: ^8.0.1
         version: 8.0.1
@@ -2130,6 +2136,9 @@ packages:
   '@tsconfig/node16@1.0.4':
     resolution: {integrity: sha512-vxhUy4J8lyeyinH7Azl1pdd43GJhZH/tP2weN8TntQblOY+A0XbT8DJk1/oCPuOOyg/Ja757rG0CgHcWC8OfMA==}
 
+  '@types/aws4@1.11.6':
+    resolution: {integrity: sha512-5CnVUkHNyLGpD9AnOcK66YyP0qvIh6nhJJoeK8zSl5YKikUcUbdB7SlHevUYVqicgeh6j5AJa1qa/h08dSZHoA==}
+
   '@types/babel__core@7.20.5':
     resolution: {integrity: sha512-qoQprZvz5wQFJwMDqeseRXWv3rqMvhgpbXFfVyWhbx9X47POIA6i/+dXefEmZKoAgOaTdaIgNSMqMIU61yRyzA==}
 
@@ -2549,6 +2558,9 @@ packages:
     hasBin: true
     peerDependencies:
       postcss: ^8.1.0
+
+  aws4@1.13.2:
+    resolution: {integrity: sha512-lHe62zvbTB5eEABUVi/AwVh0ZKY9rMMDhmm+eeyuuUQbQ3+J+fONVQOZyj+DdrvD4BY33uYniyRJ4UJIaSKAfw==}
 
   babel-jest@29.7.0:
     resolution: {integrity: sha512-BrvGY3xZSwEcCzKvKsCi2GgHqDqsYkOP4/by5xCgIwGXQxIEh+8ew3gmrE1y7XRR6LHZIj6yLYnUi/mm2KXKBg==}
@@ -6840,6 +6852,10 @@ snapshots:
 
   '@tsconfig/node16@1.0.4': {}
 
+  '@types/aws4@1.11.6':
+    dependencies:
+      '@types/node': 20.19.43
+
   '@types/babel__core@7.20.5':
     dependencies:
       '@babel/parser': 7.29.18
@@ -7356,6 +7372,8 @@ snapshots:
       picocolors: 1.1.1
       postcss: 8.5.34
       postcss-value-parser: 4.2.0
+
+  aws4@1.13.2: {}
 
   babel-jest@29.7.0(@babel/core@7.29.17):
     dependencies:

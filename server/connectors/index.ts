@@ -20,10 +20,15 @@ import { googleSecOps } from './googleSecOps';
 import { tenable } from './tenable';
 import { qualys } from './qualys';
 import { rapid7 } from './rapid7';
+import { defenderForCloud } from './defenderForCloud';
+import { wiz } from './wiz';
+import { prismaCloud } from './prismaCloud';
+import { awsSecurityHub } from './awsSecurityHub';
 
 export const ADAPTERS: Adapter[] = [microsoftSentinel, microsoftDefender, crowdstrike, sentinelOne, cortexXdr, trendVisionOne,
   splunk, qradar, googleSecOps, elastic,
-  tenable, qualys, rapid7];
+  tenable, qualys, rapid7,
+  defenderForCloud, wiz, prismaCloud, awsSecurityHub];
 export const adapterFor = (kind: string) => ADAPTERS.find((a) => a.kind === kind);
 
 export function describeAdapters() {
