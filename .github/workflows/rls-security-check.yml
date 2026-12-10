@@ -1,16 +1,8 @@
 name: RLS Security Validation (Enhanced)
 
 on:
-  push:
-    branches: [ main, develop ]
-  pull_request:
-    branches: [ main ]
-    paths:
-      - 'migrations/**'
-      - 'src/**'
-      - 'scripts/**'
-      - 'tests/security/**'
-      - 'db/**'
+  # Manual only until a Supabase database and DATABASE_URL secret exist
+  workflow_dispatch:
 
 jobs:
   rls-completeness-enforcement:
