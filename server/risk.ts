@@ -9,6 +9,8 @@ import {
   ModelParams, ModelParamsSchema, ModelTefEvent, simulatePortfolio,
 } from '../src/engine/modelA';
 import { CROSSWALK_VERSION } from '../src/engine/crosswalk';
+import { enrichFinding } from '../src/engine/exploitIntel';
+import { intelProvenance, loadIntel } from './threatIntel';
 import { ENGINE_VERSION } from '../src/engine/fair';
 import { newSeed } from '../src/engine/random';
 
@@ -89,9 +91,12 @@ export async function computeRisk(
   }));
   const assetById = new Map(assets.map((a) => [a.id, a]));
 
-  const findingRows = await all<ModelFinding & { cvss: string | null; entity_id: string; source_system: string; first_seen_at: string }>(
-    db, `/findings?tenant_id=eq.${tenantId}&select=id,asset_id,entity_id,cve,title,canonical_tier,control_outcome,status,cvss,source_system,first_seen_at&order=id`);
-  const findings: ModelFinding[] = findingRows.map((f) => ({ ...f, cvss: f.cvss == null ? null : Number(f.cvss) }));
+  const findingRows = await all<ModelFinding & { cvss: string | null; entity_id: string; source_system: string; first_seen_at: string; exploit_available: boolean }>(
+    db, `/findings?tenant_id=eq.${tenantId}&select=id,asset_id,entity_id,cve,title,canonical_tier,control_outcome,status,cvss,exploit_available,source_system,first_seen_at&order=id`);
+  // Public exploitation evidence (CISA KEV, FIRST EPSS) applied at compute time, so catalogue updates take effect without re-ingest.
+  const intel = await loadIntel(db, findingRows.filter((f) => f.status === 'open' && f.cve).map((f) => f.cve!));
+  const findings = findingRows.map((f) => enrichFinding({ ...f, cvss: f.cvss == null ? null : Number(f.cvss) },
+    f.cve ? intel.get(f.cve.toUpperCase()) : undefined, params.exploitIntel.epssThreshold));
 
   const since = new Date(Date.now() - params.tefWindowDays * 86_400_000).toISOString();
   const tefRows = await all<{ entity_id: string; asset_id: string | null; bucket_key: string; occurred_at: string }>(db,
@@ -127,7 +132,8 @@ export async function computeRisk(
       const r = reductionByAsset.get(f.asset_id);
       const share = f.control_outcome === 'failed' && r && r.failedFindings > 0 ? r.reductionIfRemediated / r.failedFindings : 0;
       return { id: f.id, asset_id: f.asset_id, asset_name: assetById.get(f.asset_id)?.name ?? '', cve: f.cve, title: f.title,
-        canonical_tier: f.canonical_tier, control_outcome: f.control_outcome, cvss: f.cvss, riskShare: share };
+        canonical_tier: f.canonical_tier, control_outcome: f.control_outcome, cvss: f.cvss, riskShare: share,
+        exploit_basis: f.exploit_basis, kev: f.kev, kev_ransomware: f.kev_ransomware, epss: f.epss };
     })
     .sort((a, b) => b.riskShare - a.riskShare || (b.cvss ?? 0) - (a.cvss ?? 0))
     .slice(0, 2000);
@@ -143,6 +149,8 @@ export async function computeRisk(
       fx: [...rates.entries()].filter(([c]) => c !== reporting).map(([from, rate]) => ({ from, to: reporting, rate })),
       buckets, entities, assets: assetsOut, findings: findingsOut,
       failedFindings: open.filter((f) => f.control_outcome === 'failed').length,
+      exploitIntel: { ...(await intelProvenance(db)), epssThreshold: params.exploitIntel.epssThreshold,
+        kevFindings: open.filter((f) => f.kev).length, epssFindings: open.filter((f) => f.exploit_basis === 'epss').length },
       assetsTotal: assets.length, assetsScanned: assets.filter((a) => a.scanned).length, tefEvents: tefEvents.length,
     },
   };

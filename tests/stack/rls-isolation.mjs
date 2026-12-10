@@ -279,6 +279,27 @@ check('outsider cannot import into another tenant', bobIng.status === 404, Strin
 const rr = await api('/v1/risk-runs', ana.token, { tenant_id: tA });
 check('analyst recalculates risk register', rr.status === 201 && rr.json?.results?.assets?.some((x) => x.reductionIfRemediated > 0),
   `${rr.status} ${JSON.stringify(rr.json)?.slice(0, 160)}`);
+// Public exploitation evidence (CISA KEV / FIRST EPSS) is shared reference data written only by the engine
+const testCve = `CVE-2099-${10000 + Math.floor(Math.random() * 89999)}`;
+const { error: intelWrite } = await alice.client.from('cve_intel').insert({ cve: testCve, kev: true });
+check('users cannot write exploit intel', !!intelWrite);
+await api('/v1/ingest', ana.token, { kind: 'vulnerability', entity_id: ent?.id, source_system: 'Stack scanner 2', records: [
+  { finding_id: 'K-1', asset_ref: 'srv-kev-1', cve: testCve, cvss: 7.5, exploit_available: false, observed_at: now }] });
+const rrNoIntel = await api('/v1/risk-runs', ana.token, { tenant_id: tA });
+const heldBefore = rrNoIntel.json?.results?.findings?.find((f) => f.cve === testCve);
+check('finding without exploit evidence is held', heldBefore?.control_outcome === 'held', JSON.stringify(heldBefore));
+const { error: intelSeed } = await admin.from('cve_intel').insert({ cve: testCve, kev: true, kev_ransomware: true, epss: 0.42, epss_percentile: 0.99 });
+const { data: intelRead } = await vera.client.from('cve_intel').select('cve,kev').eq('cve', testCve);
+check('members read exploit intel', !intelSeed && intelRead?.[0]?.kev === true, intelSeed?.message);
+const rrIntel = await api('/v1/risk-runs', ana.token, { tenant_id: tA });
+const kevFinding = rrIntel.json?.results?.findings?.find((f) => f.cve === testCve);
+check('KEV listing makes the finding an exploitable control failure', kevFinding?.control_outcome === 'failed' && kevFinding?.exploit_basis === 'kev'
+  && kevFinding?.kev_ransomware === true && kevFinding?.epss === 0.42 && rrIntel.json?.results?.exploitIntel?.kevFindings >= 1,
+  JSON.stringify(kevFinding));
+const failedIn = (r) => (r.json?.results?.buckets ?? []).reduce((n, b) => n + b.vuln.failed, 0);
+check('exploit evidence feeds the vulnerability posterior', failedIn(rrIntel) === failedIn(rrNoIntel) + 1, `${failedIn(rrNoIntel)} -> ${failedIn(rrIntel)}`);
+await admin.from('cve_intel').delete().eq('cve', testCve);
+
 const { data: veraRisk } = await vera.client.from('risk_runs').select('id').eq('tenant_id', tA);
 check('viewer reads risk register', (veraRisk ?? []).length >= 2);
 const { data: bobRisk } = await bob.client.from('risk_runs').select('id').eq('tenant_id', tA);
@@ -298,7 +319,8 @@ check('incomplete connection details rejected', incomplete.status === 400, `${in
 const { error: directConn } = await alice.client.from('connectors').insert({ tenant_id: tA, entity_id: ent?.id, kind: 'microsoft-sentinel', display_name: 'x' });
 check('users cannot create connectors directly', !!directConn);
 // Model parameter governance: owner/admin proposes through the API, another owner or platform admin decides
-const { data: defaultSet } = await vera.client.from('model_parameters').select('params').is('tenant_id', null).eq('status', 'working_default').single();
+const { data: defaultSet } = await vera.client.from('model_parameters').select('params').is('tenant_id', null).eq('status', 'working_default')
+  .order('created_at', { ascending: false }).limit(1).single();
 const baseParams = { ...defaultSet?.params }; delete baseParams.version;
 const tweaked = structuredClone(baseParams); tweaked.tier1.vulnByControl.UNMANAGED = 0.3;
 const reasonP = 'Stack test: unmanaged hosts breached more often in our incident history';

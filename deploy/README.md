@@ -27,6 +27,7 @@ Then open `SITE_URL` and sign in. Optional walkthrough data: `./seed-demo.sh adm
 ## Risk engine and currency
 
 - The `api` service runs FAIR Monte Carlo simulations (`POST /api/v1/simulations`) and is the only writer of simulation results. It needs outbound HTTPS to `www.ecb.europa.eu` to refresh the EUR/USD reference rate every 6 hours. Without a stored rate, runs that need a USD/EUR conversion return a clear error; same-currency runs still work.
+- The `api` service also loads public exploitation evidence every 12 hours: the CISA Known Exploited Vulnerabilities catalogue (`www.cisa.gov`, falling back to `raw.githubusercontent.com/cisagov/kev-data`; CC0) and FIRST EPSS scores for CVEs on open findings (`api.first.org`). Allow outbound HTTPS to those hosts, or set `THREAT_INTEL=off` (scanner exploit flags only) or `KEV_URL` / `EPSS_URL` to internal mirrors.
 - Each organisation's reporting currency (USD or EUR) is set by `bootstrap.sh` and can be changed in Configuration while the organisation is onboarding. After an owner completes rollout, a change needs approval from a different owner or an Aegis platform admin.
 - Make a user a platform admin (sees and decides currency requests for all organisations):
   `docker compose exec db psql -U postgres -c "update auth.users set raw_app_meta_data = raw_app_meta_data || '{\"platform_admin\": true}' where email = 'you@aegis.example'"` then sign out and in again.

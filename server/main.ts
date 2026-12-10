@@ -16,6 +16,7 @@ import { ingest, IngestRequest } from './ingest';
 import { computeRisk, ensureDefaultParams, loadParams, recomputeRisk, RiskError } from './risk';
 import { validateProposal } from '../src/engine/paramGovernance';
 import { ModelParamsSchema } from '../src/engine/modelA';
+import { refreshEpss, refreshKev } from './threatIntel';
 import { ConnectorError, createConnector, describeAdapters, syncConnector, syncDue } from './connectors';
 
 const env = (name: string) => {
@@ -370,6 +371,11 @@ app.listen(port, () => log(`aegis-trc api listening on ${port} (${ENGINE_VERSION
 // Exchange rates: at start, then every 6 hours.
 void refreshEcbRates(db, log);
 setInterval(() => void refreshEcbRates(db, log), 6 * 60 * 60 * 1000).unref();
+
+// Public exploitation evidence: KEV and EPSS at start (then the scheduled risk run uses them), then every 12 hours.
+const refreshIntel = async () => { await refreshKev(db, log); await refreshEpss(db, log); };
+void refreshIntel();
+setInterval(() => void refreshIntel(), 12 * 60 * 60 * 1000).unref();
 
 // Model parameters: record the platform working defaults so runs cite a stored version.
 ensureDefaultParams(db).catch((e) => log(`params: ${(e as Error).message}`));

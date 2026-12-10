@@ -34,6 +34,7 @@ const FIXED: Record<string, { group: ParamGroup; label: string; unit: string }> 
   'loss.defaultValue.high': { group: 'loss', label: 'Asset value when unknown: high', unit: 'reporting currency' },
   'loss.defaultValue.medium': { group: 'loss', label: 'Asset value when unknown: medium', unit: 'reporting currency' },
   'loss.defaultValue.low': { group: 'loss', label: 'Asset value when unknown: low', unit: 'reporting currency' },
+  'exploitIntel.epssThreshold': { group: 'vulnerability', label: 'Counts as likely exploited at EPSS of', unit: 'probability' },
   'nFull.tef': { group: 'learning', label: 'Full confidence after (threat events)', unit: 'pseudo-observations' },
   'nFull.vuln': { group: 'learning', label: 'Full confidence after (findings)', unit: 'pseudo-observations' },
   'nFull.loss': { group: 'learning', label: 'Full confidence after (loss events)', unit: 'pseudo-observations' },

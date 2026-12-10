@@ -37,12 +37,17 @@ export const ModelParamsSchema = z.object({
     /** Value used when an asset has no estimate, by criticality, in the reporting currency (working default). */
     defaultValue: z.object({ critical: z.number(), high: z.number(), medium: z.number(), low: z.number() }),
   }),
+  /** Public exploitation evidence (src/engine/exploitIntel.ts). Sets stored before v1.1 get the working default. */
+  exploitIntel: z.object({
+    /** EPSS probability (next 30 days) at or above which a CVE counts as likely exploited. */
+    epssThreshold: z.number().min(0).max(1),
+  }).default({ epssThreshold: 0.1 }),
 });
 export type ModelParams = z.infer<typeof ModelParamsSchema>;
 
 /** Working defaults. GRL 4, 13 values are from the design package; the rest are flagged for SME review. */
 export const DEFAULT_MODEL_PARAMS: ModelParams = {
-  version: 'params-1.0-working-default',
+  version: 'params-1.1-working-default',
   nFull: { tef: 50, vuln: 100, loss: 20 },
   dedupWindowMinutes: 15,
   tefWindowDays: 365,
@@ -62,6 +67,8 @@ export const DEFAULT_MODEL_PARAMS: ModelParams = {
     secondaryShareOfValue: { low: 0.01, high: 0.5 },
     defaultValue: { critical: 1_000_000, high: 400_000, medium: 100_000, low: 25_000 },
   },
+  // Working default pending CIO/CISO review: a CVE with a 10% or higher chance of exploitation in 30 days counts as likely exploited.
+  exploitIntel: { epssThreshold: 0.1 },
 };
 
 export type TierSource = 'bucket' | 'entity' | 'global';

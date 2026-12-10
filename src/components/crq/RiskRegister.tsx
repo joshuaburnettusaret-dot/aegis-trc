@@ -22,6 +22,10 @@ const TIER_STYLE: Record<string, string> = {
 };
 const TRIGGER: Record<RiskRun['trigger'], string> = { ingest: 'after new telemetry', manual: 'on request', schedule: 'scheduled' };
 
+const EXPLOIT_BASIS: Record<string, string> = {
+  kev: 'CISA KEV', scanner: 'scanner reports an exploit', epss: 'EPSS above threshold',
+};
+
 export function RiskRegister() {
   const { currentTenant } = useAuth();
   const canAnalyse = hasRole(currentTenant?.role, 'analyst');
@@ -138,7 +142,12 @@ export function RiskRegister() {
                                 <span className="text-slate-200">{f.cve ?? 'No CVE'}</span>
                                 <span className="text-slate-400">{f.title}</span>
                                 {f.cvss != null && <span className="text-slate-500">CVSS {f.cvss}</span>}
-                                <span className="text-slate-500">{f.control_outcome === 'failed' ? `exploitable · ${formatMoney(f.riskShare, cur)} share of reduction` : 'not counted as a control failure (no confirmed exploit or lower tier)'}</span>
+                                {f.kev && <Badge variant="outline" className="border-red-500 text-red-300" title="Listed in CISA's Known Exploited Vulnerabilities catalogue">Exploited in the wild (CISA KEV)</Badge>}
+                                {f.kev_ransomware && <Badge variant="outline" className="border-red-500 text-red-300">Used by ransomware</Badge>}
+                                {f.epss != null && <span className="text-slate-500" title="FIRST EPSS: probability of exploitation in the next 30 days">EPSS {(f.epss * 100).toFixed(1)}%</span>}
+                                <span className="text-slate-500">{f.control_outcome === 'failed'
+                                  ? `exploitable (${EXPLOIT_BASIS[f.exploit_basis ?? 'scanner']}) · ${formatMoney(f.riskShare, cur)} share of reduction`
+                                  : 'not counted as a control failure (no exploit evidence or lower tier)'}</span>
                               </div>
                             ))}
                           </div>
@@ -181,7 +190,20 @@ export function RiskRegister() {
             <p>{res.assetsScanned ?? 0} of {res.assetsTotal ?? 0} assets have scanner coverage; {r.open_findings} open findings, {res.failedFindings ?? 0} exploitable (Critical/High with a known exploit).</p>
             <p>{res.tefEvents ?? 0} Critical/High detections in the last year feed threat frequency; lower-severity alerts are kept for monitoring only.</p>
             {estimatedValues > 0 && <p className="text-amber-300">{estimatedValues} asset{estimatedValues === 1 ? ' has' : 's have'} no value estimate; default values by criticality are used until one is entered.</p>}
-            <p className="text-slate-400">Model parameters are the design package working defaults, pending CIO/CISO review. Loss size is a default share of asset value until incident cost data (ITSM) is connected.</p>
+            {res.exploitIntel && (
+              <p>
+                Exploit evidence: {res.exploitIntel.kevFindings} open finding{res.exploitIntel.kevFindings === 1 ? ' is' : 's are'} on CISA's Known Exploited
+                Vulnerabilities list{res.exploitIntel.kevCatalog ? ` (catalogue ${res.exploitIntel.kevCatalog})` : ' (catalogue not loaded yet)'};{' '}
+                {res.exploitIntel.epssFindings} more count as likely exploited because their FIRST EPSS score is at least {(res.exploitIntel.epssThreshold * 100).toFixed(0)}%
+                {res.exploitIntel.epssDate ? ` (scores of ${res.exploitIntel.epssDate})` : ' (scores not loaded yet)'}.
+              </p>
+            )}
+            <p className="text-slate-400">
+              {r.params_version.includes('working-default')
+                ? 'Model parameters are the design package working defaults, pending CIO/CISO review (Configuration tab).'
+                : `Model parameters: approved set ${r.params_version} (Configuration tab).`}{' '}
+              Loss size is a default share of asset value until incident cost data is connected.
+            </p>
             <p className="text-xs text-slate-500">
               {r.model_version} · {r.params_version} · crosswalk {r.crosswalk_version} · engine {r.engine_version} · {r.iterations.toLocaleString()} iterations · seed {r.seed}
             </p>
