@@ -34,3 +34,16 @@ export async function apiGet<T>(path: string): Promise<T> {
   if (!res.ok) throw new ApiError(res.status, json.error ?? `Request failed (${res.status})`, json.details);
   return json as T;
 }
+
+/** DELETE on the AEGIS-TRC API service. */
+export async function apiDelete(path: string): Promise<void> {
+  if (IS_PREVIEW) return;
+  const { data } = await getSupabase().auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new ApiError(401, 'Please sign in again');
+  const res = await fetch(`/api${path}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) {
+    const json = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, json.error ?? `Request failed (${res.status})`);
+  }
+}

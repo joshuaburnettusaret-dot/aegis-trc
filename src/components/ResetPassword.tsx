@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { getSupabase } from '@/lib/supabase';
 
 /** Landing page for password-reset and invite links (the session comes from the link). */
-export function ResetPassword() {
+export function ResetPassword({ welcome = false }: { welcome?: boolean }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [saving, setSaving] = useState(false);
@@ -22,7 +22,7 @@ export function ResetPassword() {
     const { error } = await getSupabase().auth.updateUser({ password });
     setSaving(false);
     if (error) return toast.error(error.message);
-    toast.success('Password updated');
+    toast.success(welcome ? 'Your account is ready' : 'Password updated');
     navigate('/', { replace: true });
   };
 
@@ -30,7 +30,8 @@ export function ResetPassword() {
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-blue-900 to-slate-900 p-4">
       <Card className="w-full max-w-md bg-slate-800/50 border-slate-700">
         <CardHeader>
-          <CardTitle className="text-white">Set a new password</CardTitle>
+          <CardTitle className="text-white">{welcome ? 'Welcome to Aegis TRC' : 'Set a new password'}</CardTitle>
+          {welcome && <p className="text-sm text-slate-400">You were invited to join. Choose a password (at least 12 characters) to finish.</p>}
         </CardHeader>
         <CardContent>
           <form onSubmit={submit} className="space-y-4">

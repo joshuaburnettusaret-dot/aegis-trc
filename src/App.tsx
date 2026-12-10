@@ -13,6 +13,7 @@ const AdminDashboard = lazy(() => import('@/components/admin/AdminDashboard').th
 const TrustPage = lazy(() => import('@/components/pages/TrustPage').then((m) => ({ default: m.TrustPage })));
 import { ResetPassword } from '@/components/ResetPassword';
 import { NoTenant } from '@/components/NoTenant';
+import { MfaGate } from '@/components/auth/TwoFactor';
 import { Toaster } from 'sonner';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -35,6 +36,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/trust" element={<TrustPage />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/welcome" element={user ? <ResetPassword welcome /> : <LoginForm />} />
       {!user ? (
         <Route path="*" element={<LoginForm />} />
       ) : (
@@ -73,7 +75,9 @@ function App() {
               Preview build: demo data held in your browser. Nothing is saved and no real systems are connected.
             </div>
           )}
-          <AppRoutes />
+          <MfaGate>
+            <AppRoutes />
+          </MfaGate>
           <Toaster 
             position="top-right"
             toastOptions={{

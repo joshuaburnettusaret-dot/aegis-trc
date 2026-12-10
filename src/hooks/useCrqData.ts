@@ -1,3 +1,4 @@
+import { apiPost } from '@/lib/api';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSupabase } from '@/lib/supabase';
 import { useAuth, TenantRole } from '@/components/AuthProvider';
@@ -19,7 +20,11 @@ export interface SimulationRun {
   p10: number; p50: number; p90: number; mean: number | null; tier_source: string | null; is_demo: boolean; created_at: string;
 }
 export interface AuditEvent { id: number; actor_id: string | null; action: string; target_type: string | null; target_id: string | null; details: Record<string, unknown>; created_at: string }
-export interface RosterEntry { user_id: string; email: string; role: TenantRole; created_at: string; last_sign_in_at: string | null }
+export interface RosterEntry {
+  user_id: string; email: string; role: TenantRole; created_at: string; last_sign_in_at: string | null;
+  mfa_enabled?: boolean; is_sso?: boolean; invite_pending?: boolean;
+}
+export interface InviteResult { outcome: 'added' | 'emailed' | 'link'; link?: string }
 export interface TaxonomyItem { id: string; definition: string }
 
 function unwrap<T>(res: { data: T | null; error: { message: string } | null }): T {
@@ -109,6 +114,15 @@ export function useAddMember() {
   const qc = useQueryClient();
   return useMutation(async (input: { email: string; role: TenantRole }) =>
     unwrap(await getSupabase().rpc('add_member_by_email', { p_tenant: tenantId, p_email: input.email, p_role: input.role })),
+    { onSuccess: () => qc.invalidateQueries(['roster', tenantId]) });
+}
+
+/** Invites by email: emailed when a mail server is set up, otherwise a link for the admin to pass on. */
+export function useInviteMember() {
+  const tenantId = useTenantId();
+  const qc = useQueryClient();
+  return useMutation(async (input: { email: string; role: TenantRole }) =>
+    apiPost<InviteResult>('/v1/invitations', { tenant_id: tenantId, email: input.email, role: input.role }),
     { onSuccess: () => qc.invalidateQueries(['roster', tenantId]) });
 }
 

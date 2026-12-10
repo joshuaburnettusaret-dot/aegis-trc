@@ -18,12 +18,18 @@ Then open `SITE_URL` and sign in. Optional walkthrough data: `./seed-demo.sh adm
 ## Notes
 
 - Put a TLS reverse proxy (Caddy, Traefik or nginx with Let's Encrypt) in front of port `HTTP_PORT`. Only that port is published; Postgres, auth and REST are internal.
-- Signup is off. Admins add existing users from Access Control; create users with `bootstrap.sh` or the GoTrue admin API until invites are added.
+- Self sign-up is closed (the gateway refuses `/auth/v1/signup`, `/otp`, `/magiclink`). Accounts come from invitations (Access Control), `bootstrap.sh`, or a registered SSO identity provider.
 - Migrations in `supabase/migrations` run on every `up` and are applied once each.
 - Backups: `pg_dump` daily into `BACKUP_DIR`, kept `BACKUP_KEEP_DAYS` days. Copy them off the host. The `backup` container reports unhealthy when no good backup is newer than 26 hours.
 - Gateway defaults: CSP, frame denial, HSTS (effective once your TLS proxy serves HTTPS), and a sign-in limit of 30 attempts a minute per client address (burst 20). Behind a TLS proxy, every client shares the proxy's address unless you forward the real one, so raise the limit in `nginx/default.conf.template` for large sites.
 - Keep `.env` secret. Rotating `JWT_SECRET` requires regenerating `ANON_KEY` and `SERVICE_ROLE_KEY` and signs everyone out.
 - Upgrades: `git pull && docker compose up -d --build`.
+
+## Sign-in: invitations, two-factor, SSO
+
+- **Invitations.** Admins invite by email in Access Control. With `SMTP_*` set, the invitation is emailed; without a mail server the admin gets a one-time link (valid 24 hours) to pass on. The invitee lands on `/welcome` and chooses a password.
+- **Two-factor sign-in (TOTP).** Anyone can add an authenticator app under Access Control. An owner can require it for the whole organisation; members without it then see no data until they set it up (enforced in the database). Platform admins (`app_metadata.platform_admin`) always need a two-factor session. A user who loses their phone: a platform admin removes the factor with the GoTrue admin API (`DELETE /auth/v1/admin/users/{id}/factors/{factor_id}`).
+- **SSO (SAML 2.0: Entra ID, Okta, others).** `gen-keys.sh` creates `SAML_PRIVATE_KEY` and sets `SAML_ENABLED=true`. Give the customer's identity-provider admin the Entity ID, Reply URL (ACS) and metadata URL shown in Access Control (`SITE_URL/auth/v1/sso/saml/...`). A platform admin then adds the customer's IdP metadata and email domains in Admin console → Security, after confirming the customer owns those domains. People from those domains join the organisation on first sign-in with the chosen default role (an existing password member keeps their role). GoTrue keeps SSO accounts separate from password accounts.
 
 ## Risk engine and currency
 

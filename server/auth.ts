@@ -4,6 +4,9 @@ export interface VerifiedUser {
   id: string;
   email?: string;
   token: string;
+  /** Authenticator assurance level: 'aal2' once the second factor is verified. */
+  aal: string;
+  /** Platform (Aegis staff) admin; only with a two-factor session, as in the database. */
   platformAdmin: boolean;
 }
 
@@ -28,7 +31,8 @@ export function verifyUserToken(header: string | undefined, secret: string): Ver
       id: claims.sub,
       email: claims.email,
       token,
-      platformAdmin: claims.app_metadata?.platform_admin === true,
+      aal: typeof claims.aal === 'string' ? claims.aal : 'aal1',
+      platformAdmin: claims.app_metadata?.platform_admin === true && claims.aal === 'aal2',
     };
   } catch {
     return null;

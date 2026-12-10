@@ -19,6 +19,8 @@ import { ScenarioWorkspace } from '@/components/crq/ScenarioWorkspace';
 import { OrganisationSettings, CurrencyApprovals } from '@/components/crq/OrganisationSettings';
 import { ModelParametersPanel, ParameterApprovals } from '@/components/crq/ModelParameters';
 import { OrganisationProfile } from '@/components/crq/OrganisationProfile';
+import { SignInSecurity } from '@/components/auth/TwoFactor';
+import { SsoPanel } from '@/components/auth/SsoPanel';
 import { IncidentLosses } from '@/components/crq/IncidentLosses';
 import { TenantSwitcher } from '@/components/crq/TenantSwitcher';
 import { SampleDataNotice, EmptyState } from '@/components/crq/SampleDataNotice';
@@ -227,8 +229,10 @@ export default function Dashboard() {
             <IntegrationMarketplace />
           </TabsContent>
 
-          <TabsContent value="access">
+          <TabsContent value="access" className="space-y-6">
             <MembersPanel />
+            <SignInSecurity />
+            <SsoPanel />
           </TabsContent>
 
           <TabsContent value="audit">

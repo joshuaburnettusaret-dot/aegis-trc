@@ -18,6 +18,7 @@ import { validateProposal } from '../src/engine/paramGovernance';
 import { ModelParamsSchema } from '../src/engine/modelA';
 import { refreshEpss, refreshKev } from './threatIntel';
 import { ConnectorError, createConnector, describeAdapters, syncConnector, syncDue } from './connectors';
+import { alreadyRegistered, GoTrueAdmin, GoTrueError } from './gotrue';
 
 const env = (name: string) => {
   const v = process.env[name];
@@ -28,6 +29,11 @@ const JWT_SECRET = env('JWT_SECRET');
 /** Encrypts connector credentials at rest; connectors are unavailable without it. */
 const CONNECTOR_KEY = process.env.CONNECTOR_KEY ?? '';
 const db = new Postgrest(process.env.POSTGREST_URL ?? 'http://rest:3000', env('SERVICE_ROLE_KEY'));
+const gotrue = new GoTrueAdmin(process.env.AUTH_URL ?? 'http://auth:9999', env('SERVICE_ROLE_KEY'));
+/** Public URL of the app (links in invitations, SSO metadata for the customer's identity provider). */
+const SITE_URL = (process.env.SITE_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
+const MAIL_ENABLED = !!process.env.SMTP_HOST;
+const SAML_ENABLED = process.env.SAML_ENABLED === 'true';
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 
 const app = express();
@@ -368,6 +374,139 @@ app.post('/api/v1/cost-runs', requireUser, async (req: AuthedRequest, res: Respo
     }
     log(`error: ${(e as Error).stack}`);
     res.status(500).json({ error: 'cost estimate failed' });
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// Invitations: admins invite people by email. Without a mail server the admin gets the link to pass on.
+// ---------------------------------------------------------------------------
+const InviteBody = z.object({
+  tenant_id: z.string().guid(),
+  email: z.string().trim().toLowerCase().email().max(254),
+  role: z.enum(['owner', 'admin', 'analyst', 'viewer']),
+});
+app.post('/api/v1/invitations', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const body = InviteBody.safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: 'enter a valid email address and role' });
+  if (rateLimited(user.id, 'invite', 50)) return res.status(429).json({ error: 'too many invitations; try again in a few minutes' });
+  const { tenant_id, email, role } = body.data;
+  try {
+    const m = await membership(user, tenant_id);
+    if (!m || !['owner', 'admin'].includes(m.role)) return res.status(403).json({ error: 'admin role required to invite' });
+    if (role === 'owner' && m.role !== 'owner') return res.status(403).json({ error: 'only owners can invite owners' });
+
+    let outcome: 'added' | 'emailed' | 'link' = 'added';
+    let link: string | undefined;
+    try {
+      const redirect = `${SITE_URL}/welcome`;
+      if (MAIL_ENABLED) {
+        await gotrue.invite(email, redirect);
+        outcome = 'emailed';
+      } else {
+        link = await gotrue.inviteLink(email, redirect);
+        outcome = 'link';
+      }
+    } catch (e) {
+      if (!alreadyRegistered(e)) throw e; // existing account: just add the membership
+    }
+    // The membership is added with the inviter's own session: same checks and audit as adding by hand.
+    await db.request('/rpc/add_member_by_email', {
+      token: user.token, method: 'POST', body: { p_tenant: tenant_id, p_email: email, p_role: role },
+    });
+    log(`invitation ${outcome} for tenant ${tenant_id} by ${user.id}`);
+    res.json({ outcome, ...(link ? { link } : {}) });
+  } catch (e) {
+    if (e instanceof GoTrueError) {
+      log(`gotrue ${e.status} ${e.code}: ${e.message}`);
+      return res.status(502).json({ error: 'the sign-in service could not create the invitation' });
+    }
+    if (e instanceof PostgrestError && e.status === 400) return res.status(409).json({ error: e.message });
+    fail(res, e, 'invitation');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Enterprise SSO (SAML 2.0). Platform admins register a customer's identity provider after
+// checking the customer owns the email domains; organisation admins can see the set-up.
+// ---------------------------------------------------------------------------
+app.get('/api/v1/sso/config', requireUser, (_req, res) => {
+  res.json({
+    enabled: SAML_ENABLED,
+    entity_id: `${SITE_URL}/auth/v1/sso/saml/metadata`,
+    metadata_url: `${SITE_URL}/auth/v1/sso/saml/metadata?download=true`,
+    acs_url: `${SITE_URL}/auth/v1/sso/saml/acs`,
+  });
+});
+
+const DOMAIN = /^(?=.{3,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const SsoBody = z.object({
+  tenant_id: z.string().guid(),
+  label: z.string().trim().min(1).max(80),
+  domains: z.array(z.string().trim().toLowerCase().regex(DOMAIN)).min(1).max(20),
+  metadata_url: z.string().url().startsWith('https://').max(2000).optional(),
+  metadata_xml: z.string().min(100).max(200_000).optional(),
+  default_role: z.enum(['admin', 'analyst', 'viewer']).default('viewer'),
+}).refine((b) => !!b.metadata_url !== !!b.metadata_xml, { message: 'give either the metadata URL or the metadata XML' });
+
+app.post('/api/v1/sso-connections', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  if (!user.platformAdmin) return res.status(403).json({ error: 'only Aegis platform admins set up SSO (after verifying the domains)' });
+  if (!SAML_ENABLED) return res.status(503).json({ error: 'SSO is not enabled on this installation (SAML_ENABLED)' });
+  const body = SsoBody.safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: body.error.issues[0]?.message ?? 'invalid request' });
+  const b = body.data;
+  try {
+    const tenants = await db.request<Array<{ id: string }>>(`/tenants?id=eq.${b.tenant_id}&select=id`);
+    if (!tenants[0]) return res.status(404).json({ error: 'organisation not found' });
+    const clash = await db.request<Array<{ id: string }>>(
+      `/sso_connections?domains=ov.{${b.domains.join(',')}}&select=id`);
+    if (clash.length) return res.status(409).json({ error: 'one of these domains already has SSO set up' });
+
+    const provider = await gotrue.createSamlProvider({
+      domains: b.domains,
+      ...(b.metadata_url ? { metadata_url: b.metadata_url } : { metadata_xml: b.metadata_xml }),
+    });
+    try {
+      const rows = await db.request<Array<Record<string, unknown>>>('/sso_connections', {
+        method: 'POST', prefer: 'return=representation',
+        body: { tenant_id: b.tenant_id, provider_id: provider.id, label: b.label, domains: b.domains,
+                default_role: b.default_role, created_by: user.id },
+      });
+      log(`sso connection ${provider.id} for tenant ${b.tenant_id} by ${user.id}`);
+      res.status(201).json(rows[0]);
+    } catch (e) {
+      await gotrue.deleteSsoProvider(provider.id).catch(() => undefined);
+      throw e;
+    }
+  } catch (e) {
+    if (e instanceof GoTrueError) {
+      log(`gotrue ${e.status} ${e.code}: ${e.message}`);
+      return res.status(e.status === 400 || e.status === 422 ? 400 : 502)
+        .json({ error: `the identity provider could not be added: ${e.message}` });
+    }
+    fail(res, e, 'sso connection');
+  }
+});
+
+app.delete('/api/v1/sso-connections/:id', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  if (!user.platformAdmin) return res.status(403).json({ error: 'only Aegis platform admins change SSO' });
+  const id = String(req.params.id);
+  if (!z.string().guid().safeParse(id).success) return res.status(400).json({ error: 'invalid id' });
+  try {
+    const rows = await db.request<Array<{ id: string; provider_id: string }>>(`/sso_connections?id=eq.${id}&select=id,provider_id`);
+    if (!rows[0]) return res.status(404).json({ error: 'not found' });
+    await gotrue.deleteSsoProvider(rows[0].provider_id).catch((e) => {
+      if (!(e instanceof GoTrueError && e.status === 404)) throw e;
+    });
+    await db.request(`/sso_connections?id=eq.${id}`, { method: 'DELETE' });
+    log(`sso connection ${rows[0].provider_id} removed by ${user.id}`);
+    res.status(204).end();
+  } catch (e) {
+    if (e instanceof GoTrueError) return res.status(502).json({ error: 'the sign-in service could not remove the provider' });
+    fail(res, e, 'sso connection');
   }
 });
 

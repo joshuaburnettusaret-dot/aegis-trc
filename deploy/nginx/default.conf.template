@@ -32,7 +32,13 @@ server {
         return 200 "window.__AEGIS_ENV__={supabaseAnonKey:'${SUPABASE_ANON_KEY}'};";
     }
 
-    location ~ ^/auth/v1/(token|recover|otp|magiclink)$ {
+    # No self sign-up: accounts come from invitations, the admin API, or a registered SSO identity provider.
+    location ~ ^/auth/v1/(signup|otp|magiclink)$ {
+        default_type application/json;
+        return 403 '{"error":"signup_disabled","msg":"Accounts are created by invitation or single sign-on."}';
+    }
+
+    location ~ ^/auth/v1/(token|recover|sso)$ {
         limit_req zone=auth_login burst=20 nodelay;
         error_page 429 = @auth_rate_limited;
         rewrite ^/auth/v1/(.*)$ /$1 break;

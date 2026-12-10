@@ -306,6 +306,13 @@ function rpc(fn: string, args: Row = {}): Promise<Result> {
       });
     case 'add_member_by_email':
       return Promise.resolve({ data: null, error: { message: 'Preview only: adding members is disabled' } });
+    case 'mfa_status':
+      return ok([{ aal: 'aal1', required: false, required_by: [] }]);
+    case 'claim_sso_membership':
+    case 'platform_tenants':
+      return ok([]);
+    case 'set_require_mfa':
+      return Promise.resolve({ data: null, error: { message: 'Preview only: two-factor sign-in needs the real service' } });
     default:
       return Promise.resolve({ data: null, error: { message: `Preview: ${fn} not available` } });
   }
@@ -455,6 +462,7 @@ export async function previewApi(path: string, body: unknown): Promise<unknown> 
   if (path === '/v1/cost-runs') return previewCostRun(body as Row);
   if (path === '/v1/risk-runs') return previewRisk('manual');
   if (path === '/v1/ingest') return previewIngest(body);
+  if (path === '/v1/invitations') throw new Error('Preview only: invitations need the real service');
   if (path !== '/v1/simulations') throw new Error('Preview: not available');
   const req = RunRequestSchema.parse(body);
   const sc = scenarios.find((x) => x.id === req.scenario_id);
@@ -517,6 +525,16 @@ export const previewClient = {
       return { error: null };
     },
     resetPasswordForEmail: async () => ({ data: {}, error: null }),
+    signInWithSSO: async () => ({ data: null, error: { message: 'Preview only' } }),
+    // The preview has no second factor: it reports a one-factor session with no authenticators.
+    mfa: {
+      getAuthenticatorAssuranceLevel: async () => ({ data: { currentLevel: 'aal1', nextLevel: 'aal1', currentAuthenticationMethods: [] }, error: null }),
+      listFactors: async () => ({ data: { all: [], totp: [], phone: [] }, error: null }),
+      enroll: async () => ({ data: null, error: { message: 'Preview only: two-factor sign-in needs the real service' } }),
+      challenge: async () => ({ data: null, error: { message: 'Preview only' } }),
+      verify: async () => ({ data: null, error: { message: 'Preview only' } }),
+      unenroll: async () => ({ data: null, error: { message: 'Preview only' } }),
+    },
     updateUser: async () => ({ data: { user: USER }, error: null }),
   },
 };

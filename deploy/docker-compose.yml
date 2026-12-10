@@ -37,12 +37,15 @@ services:
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
-      API_EXTERNAL_URL: ${SITE_URL}
+      # GoTrue is served under /auth/v1 by the gateway; SAML metadata and ACS URLs are built from this.
+      API_EXTERNAL_URL: ${SITE_URL}/auth/v1
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
       GOTRUE_SITE_URL: ${SITE_URL}
       GOTRUE_URI_ALLOW_LIST: ${SITE_URL}
-      GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP:-true}
+      # Self sign-up is closed at the gateway (/signup, /otp, /magiclink return 403). GoTrue's own switch
+      # stays open only so that people from a registered SSO identity provider get an account on first sign-in.
+      GOTRUE_DISABLE_SIGNUP: "false"
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
@@ -63,6 +66,13 @@ services:
       GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
       GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
       GOTRUE_PASSWORD_MIN_LENGTH: 12
+      # Two-factor sign-in with authenticator apps (TOTP).
+      GOTRUE_MFA_TOTP_ENROLL_ENABLED: "true"
+      GOTRUE_MFA_TOTP_VERIFY_ENABLED: "true"
+      GOTRUE_MFA_MAX_ENROLLED_FACTORS: 5
+      # Enterprise SSO (SAML 2.0: Entra ID, Okta, ...). Providers are added by a platform admin in the app.
+      GOTRUE_SAML_ENABLED: ${SAML_ENABLED:-false}
+      GOTRUE_SAML_PRIVATE_KEY: ${SAML_PRIVATE_KEY:-}
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
       interval: 5s
@@ -116,6 +126,11 @@ services:
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       POSTGREST_URL: http://rest:3000
       CONNECTOR_KEY: ${CONNECTOR_KEY}
+      # Invitations and SSO set-up go to the auth service's admin API.
+      AUTH_URL: http://auth:9999
+      SITE_URL: ${SITE_URL}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SAML_ENABLED: ${SAML_ENABLED:-false}
       # Public exploitation evidence (CISA KEV, FIRST EPSS). Set THREAT_INTEL=off for air-gapped installs; KEV_URL/EPSS_URL point at internal mirrors.
       THREAT_INTEL: ${THREAT_INTEL:-on}
       KEV_URL: ${KEV_URL:-}

@@ -2,6 +2,8 @@
 // Usage: SITE_URL=http://localhost:8080 ANON_KEY=... SERVICE_ROLE_KEY=... node tests/stack/rls-isolation.mjs
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
+import { enrolTotp } from './totp.mjs';
+import { makeIdp } from './saml-idp.mjs';
 
 const url = process.env.SITE_URL ?? 'http://localhost:8080';
 const anonKey = process.env.ANON_KEY;
@@ -29,6 +31,8 @@ async function makeUser(label, appMetadata) {
   const client = createClient(url, anonKey, opts);
   const { error: signErr } = await client.auth.signInWithPassword({ email, password });
   if (signErr) throw new Error(`signIn ${label}: ${signErr.message}`);
+  // Platform admin rights need a two-factor session.
+  if (appMetadata?.platform_admin) await enrolTotp(client);
   const { data: sess } = await client.auth.getSession();
   return { email, client, token: sess.session.access_token };
 }
@@ -443,6 +447,112 @@ check('anonymous sees nothing', (anonData ?? []).length === 0);
 const { data: refData } = await alice.client.from('asset_classes').select('id');
 check('taxonomy seeded (8 asset classes)', refData?.length === 8);
 
+// Two-factor sign-in: an organisation can require it; platform admins always need it.
+{
+  const mOwner = await makeUser('mfa-owner');
+  const mViewer = await makeUser('mfa-viewer');
+  const { data: mt } = await mOwner.client.rpc('create_tenant', { p_name: `MFA ${run}`, p_slug: `mfa-${run}` });
+  const tM = typeof mt === 'string' ? mt : mt?.id ?? mt?.[0]?.id ?? mt?.[0];
+  await mOwner.client.rpc('add_member_by_email', { p_tenant: tM, p_email: mViewer.email, p_role: 'viewer' });
+  const { error: noAal2 } = await mOwner.client.rpc('set_require_mfa', { p_tenant: tM, p_required: true });
+  check('requiring 2FA needs the owner\'s own 2FA session', !!noAal2 && /two-factor/.test(noAal2.message), noAal2?.message);
+  await enrolTotp(mOwner.client);
+  const { error: setReq } = await mOwner.client.rpc('set_require_mfa', { p_tenant: tM, p_required: true });
+  check('owner with 2FA requires it for the organisation', !setReq, setReq?.message);
+  const { data: vTen } = await mViewer.client.rpc('my_tenants');
+  const { data: vRows } = await mViewer.client.from('tenants').select('id').eq('id', tM);
+  const { data: vStatus } = await mViewer.client.rpc('mfa_status');
+  check('member without 2FA sees nothing in a 2FA organisation', !(vTen ?? []).some((t) => t.tenant_id === tM) && (vRows ?? []).length === 0);
+  check('mfa_status tells the app 2FA is required', vStatus?.[0]?.required === true && vStatus?.[0]?.aal === 'aal1', JSON.stringify(vStatus));
+  await enrolTotp(mViewer.client);
+  const { data: vTen2 } = await mViewer.client.rpc('my_tenants');
+  check('member with 2FA gets access back', (vTen2 ?? []).some((t) => t.tenant_id === tM && t.require_mfa === true));
+  const { data: roster } = await mOwner.client.rpc('tenant_roster', { p_tenant: tM });
+  check('roster shows who has 2FA', (roster ?? []).length === 2 && roster.every((r) => r.mfa_enabled === true), JSON.stringify(roster?.map((r) => r.mfa_enabled)));
+  const { data: reqAudit } = await mOwner.client.from('audit_events').select('details').eq('tenant_id', tM).eq('target_type', 'tenants');
+  check('2FA requirement change is audited', (reqAudit ?? []).some((a) => a.details?.require_mfa === true && a.details?.previous_require_mfa === false));
+
+  // A platform admin without a 2FA session has no platform rights.
+  const plain = await makeUser('pat-nomfa', { platform_admin: false });
+  await admin.auth.admin.updateUserById((await plain.client.auth.getUser()).data.user.id, { app_metadata: { platform_admin: true } });
+  await plain.client.auth.refreshSession();
+  const plainToken = (await plain.client.auth.getSession()).data.session.access_token;
+  const { data: plainList } = await plain.client.rpc('platform_tenants');
+  check('platform admin without 2FA is not a platform admin', (plainList ?? []).length === 0);
+  const plainSso = await api('/v1/sso-connections', plainToken, { tenant_id: tA, label: 'x', domains: ['x.example.test'], metadata_url: 'https://x.example.test/m' });
+  check('API refuses platform actions without 2FA', plainSso.status === 403, String(plainSso.status));
+}
+
+// Invitations (no mail server in the test stack: the admin gets a link to pass on).
+{
+  const inviteEmail = `invitee-${run}@example.test`;
+  const inv = await api('/v1/invitations', alice.token, { tenant_id: tA, email: inviteEmail, role: 'analyst' });
+  check('admin invites by email', inv.status === 200 && ['link', 'emailed'].includes(inv.json?.outcome), `${inv.status} ${JSON.stringify(inv.json)}`);
+  check('invitation link points at the welcome page', inv.json?.outcome !== 'link' || /\/auth\/v1\/verify\?.*type=invite.*redirect_to=.*%2Fwelcome|\/welcome/.test(inv.json?.link ?? ''), inv.json?.link);
+  const { data: rosterA } = await alice.client.rpc('tenant_roster', { p_tenant: tA });
+  const invited = (rosterA ?? []).find((r) => r.email === inviteEmail);
+  check('invitee is a member with the chosen role, marked invited', invited?.role === 'analyst' && invited?.invite_pending === true, JSON.stringify(invited));
+  const again = await api('/v1/invitations', alice.token, { tenant_id: tA, email: bob.email, role: 'viewer' });
+  check('inviting an existing account adds it directly', again.status === 200 && again.json?.outcome === 'added', JSON.stringify(again.json));
+  await alice.client.from('tenant_members').delete().eq('tenant_id', tA).eq('user_id', (await bob.client.auth.getUser()).data.user.id);
+  const vInv = await api('/v1/invitations', vera.token, { tenant_id: tA, email: `x-${run}@example.test`, role: 'viewer' });
+  check('viewer cannot invite', vInv.status === 403, String(vInv.status));
+  const anaOwner = await api('/v1/invitations', bob.token, { tenant_id: tA, email: `y-${run}@example.test`, role: 'owner' });
+  check('outsider cannot invite into another organisation', anaOwner.status === 403, String(anaOwner.status));
+  const { data: invAudit } = await alice.client.from('audit_events').select('action,target_type').eq('tenant_id', tA).eq('target_type', 'tenant_members');
+  check('invitation membership is audited', (invAudit ?? []).length > 0);
+}
+
+// Enterprise SSO (SAML): platform admin registers the IdP; people from its domains join on first sign-in.
+{
+  const domain = `corp-${run}.example.test`;
+  const idp = makeIdp();
+  const denied = await api('/v1/sso-connections', alice.token, { tenant_id: tA, label: 'Corp', domains: [domain], metadata_xml: idp.metadata });
+  check('customer admins cannot register identity providers', denied.status === 403, String(denied.status));
+  const created = await api('/v1/sso-connections', pat.token, { tenant_id: tA, label: 'Corp IdP', domains: [domain], metadata_xml: idp.metadata, default_role: 'analyst' });
+  check('platform admin registers a SAML identity provider', created.status === 201 && !!created.json?.provider_id, `${created.status} ${JSON.stringify(created.json)}`);
+  const dupe = await api('/v1/sso-connections', pat.token, { tenant_id: tA, label: 'Again', domains: [domain], metadata_xml: idp.metadata });
+  check('a domain can have only one identity provider', dupe.status === 409, String(dupe.status));
+  const { data: aliceSso } = await alice.client.from('sso_connections').select('label,domains').eq('tenant_id', tA);
+  const { data: bobSso } = await bob.client.from('sso_connections').select('id');
+  check('organisation admins see their SSO set-up; others do not', (aliceSso ?? []).length === 1 && (bobSso ?? []).length === 0);
+
+  const ssoSignIn = async (email) => {
+    const r = await fetch(`${url}/auth/v1/sso`, { method: 'POST', headers: { 'content-type': 'application/json', apikey: anonKey },
+      body: JSON.stringify({ domain, skip_http_redirect: true, redirect_to: url }) });
+    const j = await r.json();
+    if (!j.url) return { error: JSON.stringify(j) };
+    const { acs, form } = idp.respond(j.url, email);
+    const post = await fetch(acs.replace(/^https?:\/\/[^/]+/, url), { method: 'POST', body: form, redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    const loc = post.headers.get('location') ?? '';
+    const token = new URLSearchParams(loc.split('#')[1] ?? '').get('access_token');
+    if (!token) return { error: loc.slice(0, 200) };
+    return { token, client: createClient(url, anonKey, { ...opts, global: { headers: { Authorization: `Bearer ${token}` } } }) };
+  };
+  const jane = await ssoSignIn(`jane@${domain}`);
+  check('SAML sign-in through the identity provider works', !!jane.token, jane.error);
+  if (jane.client) {
+    const { data: claim } = await jane.client.rpc('claim_sso_membership');
+    const { data: janeTen } = await jane.client.rpc('my_tenants');
+    check('SSO user joins the organisation with the default role', (claim ?? []).some((c) => c.tenant_id === tA && c.role === 'analyst')
+      && (janeTen ?? []).some((t) => t.tenant_id === tA), JSON.stringify(claim));
+    const { data: janeOther } = await jane.client.from('tenants').select('id').eq('id', tB);
+    check('SSO user sees no other organisation', (janeOther ?? []).length === 0);
+  }
+  const mallory = await ssoSignIn(`mallory@elsewhere-${run}.example.test`);
+  if (mallory.client) {
+    const { data: mClaim } = await mallory.client.rpc('claim_sso_membership');
+    check('identity provider cannot vouch for addresses outside its domains', (mClaim ?? []).length === 0, JSON.stringify(mClaim));
+  } else {
+    check('identity provider cannot vouch for addresses outside its domains', true);
+  }
+  const { data: ssoAudit } = await alice.client.from('audit_events').select('action').eq('tenant_id', tA).eq('action', 'sso_join');
+  check('SSO joins are audited', (ssoAudit ?? []).length >= 1);
+  const del = await fetch(`${url}/api/v1/sso-connections/${created.json?.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${pat.token}` } });
+  check('platform admin removes the identity provider', del.status === 204, String(del.status));
+}
+
 // Gateway and API defaults
 const page = await fetch(`${url}/`);
 const csp = page.headers.get('content-security-policy') ?? '';
@@ -452,6 +562,9 @@ const badText = await badJson.text();
 check('API errors are JSON without stack traces', badJson.status === 400 && badText.startsWith('{') && !/\bat |node_modules|\/app\//.test(badText), badText.slice(0, 120));
 const anonIngest = await fetch(`${url}/api/v1/ingest`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
 check('ingest requires sign-in before reading the body', anonIngest.status === 401);
+const selfSignup = await fetch(`${url}/auth/v1/signup`, { method: 'POST', headers: { 'content-type': 'application/json', apikey: anonKey },
+  body: JSON.stringify({ email: `self-${run}@example.test`, password: 'self-signup-password' }) });
+check('self sign-up is closed at the gateway', selfSignup.status === 403);
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

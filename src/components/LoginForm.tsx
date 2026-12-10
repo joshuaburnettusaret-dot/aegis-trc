@@ -12,8 +12,8 @@ export function LoginForm() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [mode, setMode] = useState<'signin' | 'reset'>('signin');
-  const { signIn, sendPasswordReset } = useAuth();
+  const [mode, setMode] = useState<'signin' | 'reset' | 'sso'>('signin');
+  const { signIn, sendPasswordReset, signInWithSso } = useAuth();
   const navigate = useNavigate();
 
   const handleSignIn = async (e: React.FormEvent) => {
@@ -26,6 +26,20 @@ export function LoginForm() {
     const error = await signIn(email.trim(), password);
     setSubmitting(false);
     if (error) toast.error('Sign-in failed. Check your email and password.');
+  };
+
+  const handleSso = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.includes('@')) {
+      toast.error('Enter your work email address');
+      return;
+    }
+    setSubmitting(true);
+    const error = await signInWithSso(email.trim());
+    if (error) {
+      setSubmitting(false);
+      toast.error(error);
+    }
   };
 
   const handleReset = async (e: React.FormEvent) => {
@@ -50,13 +64,15 @@ export function LoginForm() {
             <img src="/assets/icononly_transparent_nobuffer.png" alt="Aegis TRC Logo" className="h-8 w-8" />
             <h1 className="text-2xl font-bold text-white">Aegis TRC</h1>
           </div>
-          <CardTitle className="text-white">{mode === 'signin' ? 'Sign In' : 'Reset password'}</CardTitle>
+          <CardTitle className="text-white">{mode === 'signin' ? 'Sign In' : mode === 'sso' ? 'Single sign-on' : 'Reset password'}</CardTitle>
           <CardDescription className="text-slate-400">
-            {mode === 'signin' ? 'Access your cyber risk dashboard' : 'We will email you a reset link'}
+            {mode === 'signin' ? 'Access your cyber risk dashboard'
+              : mode === 'sso' ? "Sign in with your organisation's account (Microsoft Entra ID, Okta, ...)"
+              : 'We will email you a reset link'}
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={mode === 'signin' ? handleSignIn : handleReset} className="space-y-4">
+          <form onSubmit={mode === 'signin' ? handleSignIn : mode === 'sso' ? handleSso : handleReset} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="email" className="text-blue-400">Email</Label>
               <Input
@@ -85,9 +101,15 @@ export function LoginForm() {
               </div>
             )}
             <Button type="submit" className="w-full bg-blue-600 hover:bg-blue-700" disabled={submitting}>
-              {submitting ? 'Please wait…' : mode === 'signin' ? 'Sign in' : 'Send reset link'}
+              {submitting ? 'Please wait…' : mode === 'signin' ? 'Sign in' : mode === 'sso' ? 'Continue' : 'Send reset link'}
             </Button>
           </form>
+          {mode === 'signin' && !IS_PREVIEW && (
+            <Button type="button" variant="outline" className="w-full mt-3 border-slate-600 text-slate-200 bg-transparent hover:bg-slate-700"
+              onClick={() => setMode('sso')} disabled={submitting}>
+              Sign in with single sign-on (SSO)
+            </Button>
+          )}
 
           {IS_PREVIEW && (
             <p className="mt-3 text-center text-xs text-amber-300">Preview: enter any email and password to view the demo.</p>
@@ -98,7 +120,7 @@ export function LoginForm() {
               className="text-slate-400 hover:text-white"
               onClick={() => setMode(mode === 'signin' ? 'reset' : 'signin')}
             >
-              {mode === 'signin' ? 'Forgot password?' : 'Back to sign in'}
+              {mode === 'signin' ? 'Forgot password?' : 'Back to password sign-in'}
             </button>
             <button type="button" className="text-slate-400 hover:text-white" onClick={() => navigate('/trust')}>
               Security

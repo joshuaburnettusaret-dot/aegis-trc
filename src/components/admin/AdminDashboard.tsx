@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { DLQManagement } from './DLQManagement';
 import { DataConnectionStatus } from '../DataConnectionStatus';
+import { PlatformSso } from '@/components/auth/SsoPanel';
 
 export function AdminDashboard() {
   const [activeTab, setActiveTab] = useState('overview');
@@ -204,19 +205,13 @@ export function AdminDashboard() {
           <TabsContent value="security" className="space-y-6">
             <Card className="bg-slate-800/50 border-slate-700">
               <CardHeader>
-                <CardTitle className="text-white">Security Settings</CardTitle>
+                <CardTitle className="text-white">Customer single sign-on</CardTitle>
                 <CardDescription className="text-slate-400">
-                  Configure security policies and monitoring
+                  Connect a customer's SAML identity provider (Entra ID, Okta) after confirming they own the email domains.
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="text-center py-8">
-                  <Shield className="h-12 w-12 text-slate-400 mx-auto mb-4" />
-                  <h3 className="text-lg font-semibold text-white mb-2">Security Configuration</h3>
-                  <p className="text-slate-400">
-                    Security management interface coming soon.
-                  </p>
-                </div>
+                <PlatformSso />
               </CardContent>
             </Card>
           </TabsContent>

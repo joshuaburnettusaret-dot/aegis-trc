@@ -12,7 +12,21 @@ export interface TenantMembership {
   is_demo: boolean;
   base_currency: 'USD' | 'EUR';
   rollout_status: 'onboarding' | 'active';
+  require_mfa?: boolean;
 }
+
+/** Two-factor state of the current session. */
+export interface MfaState {
+  /** 'aal2' once the authenticator code has been verified in this session. */
+  currentLevel: 'aal1' | 'aal2' | null;
+  /** 'aal2' when the account has an authenticator, so the session should verify it. */
+  nextLevel: 'aal1' | 'aal2' | null;
+  /** An organisation of this user (or platform admin status) requires two-factor sign-in. */
+  required: boolean;
+  requiredBy: string[];
+  factors: Array<{ id: string; friendly_name?: string; created_at: string }>;
+}
+const NO_MFA: MfaState = { currentLevel: null, nextLevel: null, required: false, requiredBy: [], factors: [] };
 
 export interface User {
   id: string;
@@ -33,9 +47,14 @@ interface AuthContextType {
   currentTenant: TenantMembership | null;
   setCurrentTenantId: (tenantId: string) => void;
   signIn: (email: string, password: string) => Promise<string | null>;
+  /** Starts SSO for the email's domain; returns an error message, or redirects to the identity provider. */
+  signInWithSso: (email: string) => Promise<string | null>;
   signOut: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<string | null>;
   refreshTenants: () => Promise<void>;
+  mfa: MfaState;
+  /** Re-reads two-factor state and the tenant list (after enrolling, verifying or removing). */
+  refreshMfa: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -49,10 +68,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => localStorage.getItem(TENANT_KEY)
   );
 
+  const [mfa, setMfa] = useState<MfaState>(NO_MFA);
+
+  const loadMfa = useCallback(async (s: Session | null) => {
+    if (!s) {
+      setMfa(NO_MFA);
+      return;
+    }
+    const supabase = getSupabase();
+    const [{ data: level }, { data: status }, { data: factors }] = await Promise.all([
+      supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+      supabase.rpc('mfa_status'),
+      supabase.auth.mfa.listFactors(),
+    ]);
+    const st = (Array.isArray(status) ? status[0] : status) as { required?: boolean; required_by?: string[] } | null;
+    setMfa({
+      currentLevel: (level?.currentLevel as MfaState['currentLevel']) ?? null,
+      nextLevel: (level?.nextLevel as MfaState['nextLevel']) ?? null,
+      required: !!st?.required,
+      requiredBy: st?.required_by ?? [],
+      factors: (factors?.totp ?? []).map((f) => ({ id: f.id, friendly_name: f.friendly_name, created_at: f.created_at })),
+    });
+  }, []);
+
   const loadTenants = useCallback(async (s: Session | null) => {
     if (!s) {
       setTenants([]);
       return;
+    }
+    // SSO accounts join their organisation on first sign-in (no-op for password accounts).
+    if (String(s.user.app_metadata?.provider ?? '').startsWith('sso:')) {
+      const { error: claimErr } = await getSupabase().rpc('claim_sso_membership');
+      if (claimErr) console.error('SSO membership check failed', claimErr);
     }
     const { data, error } = await getSupabase().rpc('my_tenants');
     if (error) {
@@ -69,19 +116,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(async ({ data }) => {
       if (!active) return;
       setSession(data.session);
-      await loadTenants(data.session);
+      await Promise.all([loadTenants(data.session), loadMfa(data.session)]);
       if (active) setIsLoading(false);
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
       setSession(s);
       // Defer the RPC so it does not run inside the auth callback.
-      setTimeout(() => void loadTenants(s), 0);
+      setTimeout(() => {
+        void loadTenants(s);
+        void loadMfa(s);
+      }, 0);
     });
     return () => {
       active = false;
       sub.subscription.unsubscribe();
     };
-  }, [loadTenants]);
+  }, [loadTenants, loadMfa]);
 
   const currentTenant = useMemo(
     () => tenants.find((t) => t.tenant_id === currentTenantId) ?? tenants[0] ?? null,
@@ -102,19 +152,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username: email,
       role: currentTenant?.role ?? null,
       tenant_id: currentTenant?.tenant_id ?? null,
-      isPlatformAdmin: session.user.app_metadata?.platform_admin === true,
+      // As in the database: platform admin rights need a two-factor session.
+      isPlatformAdmin: session.user.app_metadata?.platform_admin === true && mfa.currentLevel === 'aal2',
     };
-  }, [session, currentTenant]);
+  }, [session, currentTenant, mfa.currentLevel]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     const { error } = await getSupabase().auth.signInWithPassword({ email, password });
     return error ? error.message : null;
   }, []);
 
+  const signInWithSso = useCallback(async (email: string) => {
+    const domain = email.split('@')[1]?.toLowerCase();
+    if (!domain) return 'Enter your work email address';
+    const { data, error } = await getSupabase().auth.signInWithSSO({ domain, options: { redirectTo: window.location.origin } });
+    if (error || !data?.url) return 'Single sign-on is not set up for that email domain. Sign in with your password, or ask your administrator.';
+    window.location.assign(data.url);
+    return null;
+  }, []);
+
   const signOut = useCallback(async () => {
     await getSupabase().auth.signOut();
     localStorage.removeItem(TENANT_KEY);
     setTenants([]);
+    setMfa(NO_MFA);
   }, []);
 
   const sendPasswordReset = useCallback(async (email: string) => {
@@ -125,6 +186,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshTenants = useCallback(() => loadTenants(session), [loadTenants, session]);
+  const refreshMfa = useCallback(async () => {
+    const { data } = await getSupabase().auth.getSession();
+    setSession(data.session);
+    await Promise.all([loadTenants(data.session), loadMfa(data.session)]);
+  }, [loadTenants, loadMfa]);
 
   return (
     <AuthContext.Provider
@@ -136,9 +202,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         currentTenant,
         setCurrentTenantId,
         signIn,
+        signInWithSso,
         signOut,
         sendPasswordReset,
         refreshTenants,
+        mfa,
+        refreshMfa,
       }}
     >
       {children}
