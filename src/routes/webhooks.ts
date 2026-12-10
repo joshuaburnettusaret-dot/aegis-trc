@@ -72,7 +72,7 @@ const SplunkWebhookSchema = z.object({
 const GenericWebhookSchema = z.object({
   event_type: z.string(),
   timestamp: z.string().optional(),
-  data: z.record(z.any()).optional(),
+  data: z.record(z.string(), z.any()).optional(),
   metadata: z.object({
     source: z.string().optional(),
     version: z.string().optional(),
@@ -88,7 +88,7 @@ function validateWebhookBody(schema: z.ZodSchema<any>) {
       if (!result.success) {
         return res.status(400).json({
           error: 'Validation failed',
-          details: result.error.errors
+          details: result.error.issues
         });
       }
       req.body = result.data;

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Normalizer, NormalizedRecord, NormalizationContext, ValidationResult } from '../interfaces';
 import { ConnectorLogger } from '../utils/logger';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 
 // Risk ontology schemas
 const AssetSchema = z.object({

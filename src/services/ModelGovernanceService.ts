@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 // FAIR (Factor Analysis of Information Risk) Parameter Schema
 export const FAIRParameterSchema = z.object({
-  id: z.string().uuid(),
+  id: z.string().guid(),
   name: z.string().min(1),
   category: z.enum(['threat_event_frequency', 'vulnerability', 'loss_magnitude', 'control_strength']),
   distribution: z.enum(['normal', 'lognormal', 'beta', 'triangular', 'uniform']),
@@ -16,7 +16,7 @@ export const FAIRParameterSchema = z.object({
 });
 
 export const ModelCardSchema = z.object({
-  id: z.string().uuid(),
+  id: z.string().guid(),
   model_name: z.string().min(1),
   version: z.string(),
   description: z.string(),
@@ -53,7 +53,7 @@ export const ModelCardSchema = z.object({
     })),
   }),
   dependencies: z.array(z.string()),
-  fair_parameters: z.array(z.string().uuid()),
+  fair_parameters: z.array(z.string().guid()),
   approval_status: z.enum(['pending', 'approved', 'rejected']),
   approver: z.string().optional(),
   approval_date: z.string().datetime().optional(),
@@ -61,8 +61,8 @@ export const ModelCardSchema = z.object({
 });
 
 export const ModelApprovalSchema = z.object({
-  model_id: z.string().uuid(),
-  approver_id: z.string().uuid(),
+  model_id: z.string().guid(),
+  approver_id: z.string().guid(),
   action: z.enum(['approve', 'reject', 'request_changes']),
   notes: z.string(),
   checklist: z.object({

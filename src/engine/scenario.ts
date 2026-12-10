@@ -17,7 +17,7 @@ export const FairInputsSchema = z.object({
 export type FairInputs = z.infer<typeof FairInputsSchema>;
 
 export const RunRequestSchema = z.object({
-  scenario_id: z.string().uuid(),
+  scenario_id: z.string().guid(),
   iterations: z.number().int().min(1000).max(100000).default(10000),
   seed: z.number().int().min(0).max(0xffffffff).optional(),
 });

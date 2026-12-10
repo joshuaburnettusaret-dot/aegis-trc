@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const ValidationSchemas = {
   // User schemas
   User: z.object({
-    id: z.string().uuid().optional(),
+    id: z.string().guid().optional(),
     email: z.string().email(),
     name: z.string().min(1).max(100),
     role: z.enum(['admin', 'user', 'viewer']).optional(),
@@ -13,7 +13,7 @@ export const ValidationSchemas = {
 
   // Threat schemas
   Threat: z.object({
-    id: z.string().uuid().optional(),
+    id: z.string().guid().optional(),
     title: z.string().min(1).max(200),
     description: z.string().max(1000),
     severity: z.enum(['low', 'medium', 'high', 'critical']),
@@ -25,7 +25,7 @@ export const ValidationSchemas = {
 
   // Compliance schemas
   Compliance: z.object({
-    id: z.string().uuid().optional(),
+    id: z.string().guid().optional(),
     framework: z.string().min(1),
     control: z.string().min(1),
     status: z.enum(['compliant', 'non-compliant', 'partial']),
@@ -109,7 +109,7 @@ export const ValidationSchemas = {
   GenericWebhook: z.object({
     event_type: z.string(),
     timestamp: z.string().optional(),
-    data: z.record(z.any()).optional(),
+    data: z.record(z.string(), z.any()).optional(),
     metadata: z.object({
       source: z.string().optional(),
       version: z.string().optional(),
@@ -119,7 +119,7 @@ export const ValidationSchemas = {
 
   // Asset schemas
   Asset: z.object({
-    id: z.string().uuid().optional(),
+    id: z.string().guid().optional(),
     name: z.string().min(1).max(200),
     type: z.string(),
     status: z.enum(['active', 'maintenance', 'retired']),
@@ -132,9 +132,9 @@ export const ValidationSchemas = {
 
   // Risk assessment schemas
   RiskAssessment: z.object({
-    id: z.string().uuid().optional(),
-    asset_id: z.string().uuid(),
-    threat_id: z.string().uuid(),
+    id: z.string().guid().optional(),
+    asset_id: z.string().guid(),
+    threat_id: z.string().guid(),
     likelihood: z.enum(['very_low', 'low', 'medium', 'high', 'very_high']),
     impact: z.enum(['very_low', 'low', 'medium', 'high', 'very_high']),
     risk_score: z.number().min(0).max(100),
@@ -146,12 +146,12 @@ export const ValidationSchemas = {
 
   // Audit log schemas
   AuditLog: z.object({
-    id: z.string().uuid().optional(),
-    user_id: z.string().uuid(),
+    id: z.string().guid().optional(),
+    user_id: z.string().guid(),
     action: z.string(),
     resource_type: z.string(),
     resource_id: z.string().optional(),
-    details: z.record(z.any()).optional(),
+    details: z.record(z.string(), z.any()).optional(),
     ip_address: z.string().optional(),
     user_agent: z.string().optional(),
     timestamp: z.string().datetime()

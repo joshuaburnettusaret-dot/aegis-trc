@@ -10,7 +10,7 @@ import {
   NormalizedRecord,
 } from './interfaces';
 import { ConnectorLogger } from './utils/logger';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 
 export abstract class BaseConnector {
   protected config: ConnectorConfig;

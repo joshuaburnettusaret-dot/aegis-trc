@@ -2,7 +2,7 @@ import { Pool } from 'pg';
 import { KMSClient, GenerateDataKeyCommand, DecryptCommand, EncryptCommand } from '@aws-sdk/client-kms';
 import { KeyManagementServiceClient } from '@google-cloud/kms';
 import * as crypto from 'crypto';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import pino from 'pino';
 
 const logger = pino({ level: 'info' });

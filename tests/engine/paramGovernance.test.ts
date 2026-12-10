@@ -26,7 +26,7 @@ describe('model parameter governance helpers', () => {
   it('accepts the defaults and rejects implausible or reshaped sets', () => {
     expect(validateProposal(DEFAULT_MODEL_PARAMS, DEFAULT_MODEL_PARAMS).problems).toEqual([]);
     const bad = (edits: Record<string, number>) => validateProposal(applyEdits(DEFAULT_MODEL_PARAMS, edits), DEFAULT_MODEL_PARAMS).problems;
-    expect(bad({ 'tier1.vulnByControl.UNMANAGED': 1.5 }).join()).toMatch(/0 and 1|less than or equal/);
+    expect(bad({ 'tier1.vulnByControl.UNMANAGED': 1.5 }).join()).toMatch(/0 and 1|less than or equal|<=1/);
     expect(bad({ 'loss.primaryShareOfValue.low': 0.5 }).join()).toMatch(/low must be above 0 and below high/);
     expect(bad({ 'loss.defaultValue.low': 5_000_000 }).join()).toMatch(/ordered/);
     expect(bad({ tefWindowDays: 5 }).join()).toMatch(/30 to 3650/);

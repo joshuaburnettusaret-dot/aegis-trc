@@ -59,13 +59,13 @@ export const LossRecord = z.object({
 export type LossRecord = z.infer<typeof LossRecord>;
 
 export const IngestRequest = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('vulnerability'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
+  z.object({ kind: z.literal('vulnerability'), entity_id: z.string().guid(), source_system: z.string().trim().min(2).max(100),
     records: z.array(VulnerabilityRecord).max(5000), scanned_asset_refs: z.array(ref).max(20000).optional() }),
-  z.object({ kind: z.literal('detection'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
+  z.object({ kind: z.literal('detection'), entity_id: z.string().guid(), source_system: z.string().trim().min(2).max(100),
     records: z.array(DetectionRecord).max(5000) }),
-  z.object({ kind: z.literal('inventory'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
+  z.object({ kind: z.literal('inventory'), entity_id: z.string().guid(), source_system: z.string().trim().min(2).max(100),
     records: z.array(InventoryRecord).max(5000) }),
-  z.object({ kind: z.literal('loss'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
+  z.object({ kind: z.literal('loss'), entity_id: z.string().guid(), source_system: z.string().trim().min(2).max(100),
     records: z.array(LossRecord).max(5000) }),
 ]);
 export type IngestRequest = z.infer<typeof IngestRequest>;

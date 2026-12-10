@@ -27,7 +27,7 @@ const Range = z.object({ low: z.number().positive(), high: z.number().positive()
 
 /** What an estimate stores per item (cost_estimates.items). */
 export const EstimateItemSchema = z.object({
-  cost_line_id: z.string().uuid(),
+  cost_line_id: z.string().guid(),
   quantity_low: z.number().positive().max(1e9),
   quantity_high: z.number().positive().max(1e9),
 }).refine((i) => i.quantity_high >= i.quantity_low, 'quantity high must be at least low');

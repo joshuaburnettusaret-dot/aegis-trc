@@ -23,17 +23,17 @@ export const ModelParamsSchema = z.object({
   tefWindowDays: z.number().positive(),
   tier1: z.object({
     /** Critical/High threat events per asset per year, by asset class. */
-    tefPerAssetYear: z.record(z.number().nonnegative()),
+    tefPerAssetYear: z.record(z.string(), z.number().nonnegative()),
     /** Prior strength in asset-years of observation. */
     tefStrength: z.number().positive(),
     /** Chance a threat event becomes a loss event, by primary control class. */
-    vulnByControl: z.record(z.number().min(0).max(1)),
+    vulnByControl: z.record(z.string(), z.number().min(0).max(1)),
     vulnStrength: z.number().positive(),
   }),
   loss: z.object({
     /** 90% range of a single loss event, as a share of the affected asset's value. */
     primaryShareOfValue: z.object({ low: z.number().positive(), high: z.number().positive() }),
-    secondaryProbabilityByClass: z.record(z.number().min(0).max(1)),
+    secondaryProbabilityByClass: z.record(z.string(), z.number().min(0).max(1)),
     secondaryShareOfValue: z.object({ low: z.number().positive(), high: z.number().positive() }),
     /** Value used when an asset has no estimate, by criticality, in the reporting currency (working default). */
     defaultValue: z.object({ critical: z.number(), high: z.number(), medium: z.number(), low: z.number() }),

@@ -153,7 +153,7 @@ app.post('/api/v1/ingest', express.json({ limit: '10mb' }), requireUser, async (
 // Recompute the organisation's risk register on demand.
 app.post('/api/v1/risk-runs', requireUser, async (req: AuthedRequest, res: Response) => {
   const user = req.user!;
-  const parsed = z.object({ tenant_id: z.string().uuid() }).safeParse(req.body);
+  const parsed = z.object({ tenant_id: z.string().guid() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'invalid request' });
   if (rateLimited(user.id)) return res.status(429).json({ error: 'too many runs; try again in a few minutes' });
   try {
@@ -175,7 +175,7 @@ const dbMessage = (e: unknown) => (e instanceof PostgrestError && e.status === 4
 app.post('/api/v1/model-parameters', requireUser, async (req: AuthedRequest, res: Response) => {
   const user = req.user!;
   const body = z.object({
-    tenant_id: z.string().uuid(), params: z.record(z.unknown()), reason: z.string().trim().min(10).max(2000),
+    tenant_id: z.string().guid(), params: z.record(z.string(), z.unknown()), reason: z.string().trim().min(10).max(2000),
   }).safeParse(req.body);
   if (!body.success) return res.status(400).json({ error: 'invalid request: a reason of at least 10 characters is required' });
   try {
@@ -204,7 +204,7 @@ app.post('/api/v1/model-parameters', requireUser, async (req: AuthedRequest, res
 /** Risk with a proposal's parameters, computed but not stored, so the approver sees the effect before deciding. */
 app.post('/api/v1/model-parameters/:id/preview', requireUser, async (req: AuthedRequest, res: Response) => {
   const user = req.user!;
-  if (!z.string().uuid().safeParse(req.params.id).success) return res.status(400).json({ error: 'invalid id' });
+  if (!z.string().guid().safeParse(req.params.id).success) return res.status(400).json({ error: 'invalid id' });
   if (rateLimited(user.id)) return res.status(429).json({ error: 'too many runs; try again in a few minutes' });
   try {
     // Read with the caller's token: RLS decides whether they may see the proposal.
@@ -232,7 +232,7 @@ app.post('/api/v1/model-parameters/:id/preview', requireUser, async (req: Authed
 app.post('/api/v1/model-parameters/:id/decide', requireUser, async (req: AuthedRequest, res: Response) => {
   const user = req.user!;
   const body = z.object({ approve: z.boolean(), note: z.string().trim().max(2000).optional() }).safeParse(req.body);
-  if (!z.string().uuid().safeParse(req.params.id).success || !body.success) return res.status(400).json({ error: 'invalid request' });
+  if (!z.string().guid().safeParse(req.params.id).success || !body.success) return res.status(400).json({ error: 'invalid request' });
   try {
     const tenantId = await db.request<string>('/rpc/decide_model_parameters', {
       method: 'POST', token: user.token,
@@ -267,8 +267,8 @@ app.post('/api/v1/connectors', requireUser, async (req: AuthedRequest, res: Resp
   if (needKey(res)) return;
   const user = req.user!;
   const body = z.object({
-    entity_id: z.string().uuid(), kind: z.string().min(1).max(60), display_name: z.string().trim().min(2).max(120),
-    config: z.record(z.string()), secret: z.record(z.string()),
+    entity_id: z.string().guid(), kind: z.string().min(1).max(60), display_name: z.string().trim().min(2).max(120),
+    config: z.record(z.string(), z.string()), secret: z.record(z.string(), z.string()),
   }).safeParse(req.body);
   if (!body.success) return res.status(400).json({ error: 'invalid request' });
   try {
@@ -288,7 +288,7 @@ app.post('/api/v1/connectors', requireUser, async (req: AuthedRequest, res: Resp
 app.post('/api/v1/connectors/:id/sync', requireUser, async (req: AuthedRequest, res: Response) => {
   if (needKey(res)) return;
   const user = req.user!;
-  if (!z.string().uuid().safeParse(req.params.id).success) return res.status(400).json({ error: 'invalid connector id' });
+  if (!z.string().guid().safeParse(req.params.id).success) return res.status(400).json({ error: 'invalid connector id' });
   if (rateLimited(user.id)) return res.status(429).json({ error: 'too many requests; try again in a few minutes' });
   try {
     const rows = await db.request<Array<{ tenant_id: string }>>(`/connectors?id=eq.${req.params.id}&select=tenant_id`, { token: user.token });
@@ -299,7 +299,7 @@ app.post('/api/v1/connectors/:id/sync', requireUser, async (req: AuthedRequest, 
 });
 
 const CostRunRequestSchema = z.object({
-  estimate_id: z.string().uuid(),
+  estimate_id: z.string().guid(),
   iterations: z.number().int().min(1000).max(100000).default(10000),
   seed: z.number().int().min(0).max(0xffffffff).optional(),
 });

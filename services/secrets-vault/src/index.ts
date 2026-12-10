@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import { KMSService } from '../../kms/src/index';
 import pino from 'pino';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 
 const logger = pino({ level: 'info' });
 
