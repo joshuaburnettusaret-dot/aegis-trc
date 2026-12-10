@@ -15,7 +15,7 @@ import {
   useCostActuals, useCostEstimates, useCostLines, useCostRuns, useCreateCostLine, useCreateEstimate, useRecordActual,
   useRunCostEstimate, useSaveEstimateItems, CostEstimate, CostLine, CostRun,
 } from '@/hooks/useCosting';
-import { EstimateItemsSchema, type CostComponent, type EstimateItem } from '@/engine/costing';
+import { EstimateItemsSchema, MIN_ACTUALS, type CostComponent, type EstimateItem } from '@/engine/costing';
 import { EmptyState } from './SampleDataNotice';
 
 const panel = 'bg-slate-800/50 border-slate-700';
@@ -23,8 +23,6 @@ const outline = 'border-slate-600 bg-transparent text-slate-200 hover:bg-slate-7
 const field = 'bg-slate-800 border-slate-600 text-white';
 const COMPONENTS: Array<[CostComponent, string]> = [['labor', 'Labor'], ['hardware', 'Hardware'], ['facilities', 'Facilities'], ['licensing', 'Licensing']];
 const componentLabel = (c: CostComponent) => COMPONENTS.find(([k]) => k === c)?.[1] ?? c;
-/** Design package governance log: a cost line needs at least 3 actuals before its posterior is materially informative. */
-const MIN_ACTUALS = 3;
 const fail = (e: unknown) => toast.error((e as Error).message);
 
 export function CostingWorkspace() {
@@ -167,7 +165,7 @@ function AddCostLineDialog() {
             <Input type="number" className={field} value={f.quote_high} onChange={(e) => set('quote_high')(e.target.value)} /></div>
           <div className="col-span-2 space-y-1"><Label>Quote source</Label>
             <Input className={field} value={f.quote_source} onChange={(e) => set('quote_source')(e.target.value)} placeholder="e.g. Three vendor quotes, Nov 2026" />
-            <p className="text-xs text-slate-400">The range is treated as a 90% interval. It is only a starting point: recorded actuals take precedence once calibration is enabled.</p></div>
+            <p className="text-xs text-slate-400">The range is treated as a 90% interval. It is only a starting point: once a line has 3 or more recorded actuals, estimates use a range calibrated from them.</p></div>
           <Button className="col-span-2 bg-blue-600 hover:bg-blue-700" disabled={!valid || create.isLoading} onClick={submit}>Add cost line</Button>
         </div>
       </DialogContent>
@@ -391,7 +389,7 @@ function CostRunResults({ run, lineById }: { run: CostRun; lineById: Map<string,
   const cur = run.currency;
   const r = run.results ?? {};
   const evidence = r.evidence ?? [];
-  const calibrated = evidence.filter((e) => e.actuals >= MIN_ACTUALS).length;
+  const calibrated = evidence.filter((e) => e.basis === 'calibrated').length;
   const stats: Array<[string, number | null | undefined, string]> = [
     ['P10', run.p10, '1 in 10 chance it costs less'], ['P50 (median)', run.p50, 'equally likely above or below'],
     ['Mean', run.mean, 'expected cost'], ['P90', run.p90, '1 in 10 chance it costs more'],
@@ -418,7 +416,8 @@ function CostRunResults({ run, lineById }: { run: CostRun; lineById: Map<string,
             </TableRow></TableHeader>
             <TableBody>
               {(r.items ?? []).map((it) => {
-                const n = evidence.find((e) => e.cost_line_id === it.id)?.actuals ?? 0;
+                const ev = evidence.find((e) => e.cost_line_id === it.id);
+                const n = ev?.actuals ?? 0;
                 return (
                   <TableRow key={it.id}>
                     <TableCell className="text-white">{lineById.get(it.id)?.name ?? it.label}</TableCell>
@@ -428,7 +427,9 @@ function CostRunResults({ run, lineById }: { run: CostRun; lineById: Map<string,
                     <TableCell className="text-right text-slate-300">{formatMoney(it.p10, cur)}</TableCell>
                     <TableCell className="text-right text-slate-200">{formatMoney(it.mean, cur)}</TableCell>
                     <TableCell className="text-right text-slate-300">{formatMoney(it.p90, cur)}</TableCell>
-                    <TableCell className="text-xs text-slate-400">quote range · {n} actual{n === 1 ? '' : 's'}</TableCell>
+                    <TableCell className="text-xs text-slate-400">{ev?.basis === 'calibrated' && ev.posterior
+                      ? <span className="text-green-300" title={`Quote ${formatMoney(ev.quote?.low, cur)}–${formatMoney(ev.quote?.high, cur)} per unit; calibrated ${formatMoney(ev.posterior.low, cur)}–${formatMoney(ev.posterior.high, cur)}`}>calibrated from {n} actuals</span>
+                      : <>quote range · {n} actual{n === 1 ? '' : 's'}{n > 0 ? ` (calibrates at ${MIN_ACTUALS})` : ''}</>}</TableCell>
                   </TableRow>
                 );
               })}
@@ -447,8 +448,13 @@ function CostRunResults({ run, lineById }: { run: CostRun; lineById: Map<string,
         </div>
       </div>
       <div className="rounded-md border border-slate-700 bg-slate-900/40 p-3 text-xs text-slate-400 space-y-1">
-        <div>Basis: <span className="text-slate-200">vendor-quote ranges</span>. {calibrated} of {evidence.length} line{evidence.length === 1 ? '' : 's'} already
-          have {MIN_ACTUALS}+ recorded actuals; narrowing ranges from actuals (Model B calibration) is not enabled yet, so the interval is deliberately wide.</div>
+        {r.modelB ? (
+          <div>Basis: <span className="text-slate-200">{calibrated === 0 ? 'vendor-quote ranges' : calibrated === evidence.length ? 'calibrated from actuals' : 'partly calibrated from actuals'}</span>.{' '}
+            {calibrated} of {evidence.length} line{evidence.length === 1 ? '' : 's'} have {MIN_ACTUALS}+ recorded actuals and use a unit-cost range calibrated from them
+            ({r.modelB.version}; the quote counts as {r.modelB.quotePriorStrength} actuals). Other lines keep the quote range, which is deliberately wide.</div>
+        ) : (
+          <div>Basis: <span className="text-slate-200">vendor-quote ranges</span> (run made before calibration was available).</div>
+        )}
         <div>Engine {run.engine_version} · {run.iterations.toLocaleString()} iterations · seed {run.seed ?? '—'} · run {new Date(run.created_at).toLocaleString()}</div>
         <div>Currency: {run.fx?.length ? run.fx.map((f) => `${f.from}→${f.to} ${Number(f.rate).toFixed(4)} (${f.source}, ${f.date})`).join('; ') : `${cur}, no conversion`}</div>
       </div>

@@ -226,6 +226,15 @@ check('analyst runs cost estimate via api', costRun.status === 201 && costRun.js
   `${costRun.status} ${JSON.stringify(costRun.json)?.slice(0, 200)}`);
 check('cost run records basis and evidence', costRun.json?.basis === 'vendor_quote'
   && costRun.json?.results?.evidence?.[0]?.actuals === 1 && Number(costRun.json?.p90) >= Number(costRun.json?.p10));
+// Model B: from 3 actuals the line's unit-cost range is calibrated from them
+for (const [i, v] of [[1, 95], [2, 98]]) {
+  await ana.client.from('cost_actuals').insert({ tenant_id: tA, cost_line_id: line1?.id, unit_cost: v, quantity: 10, currency: 'EUR',
+    incurred_on: '2026-12-0' + i, document_type: 'invoice', source_ref: `INV-MB-${i}` });
+}
+const calRun = await api('/v1/cost-runs', ana.token, { estimate_id: est?.id, iterations: 5000, seed: 9 });
+check('three actuals calibrate the cost line (Model B)', calRun.json?.basis === 'calibrated' && calRun.json?.results?.evidence?.[0]?.actuals === 3
+  && !!calRun.json?.results?.evidence?.[0]?.posterior && Number(calRun.json?.p50) !== Number(costRun.json?.p50),
+  `${calRun.json?.basis} ${JSON.stringify(calRun.json?.results?.evidence)?.slice(0, 200)}`);
 const veraCost = await api('/v1/cost-runs', vera.token, { estimate_id: est?.id, iterations: 2000 });
 check('viewer cannot run cost estimates', veraCost.status === 403, String(veraCost.status));
 const bobCost = await api('/v1/cost-runs', bob.token, { estimate_id: est?.id, iterations: 2000 });

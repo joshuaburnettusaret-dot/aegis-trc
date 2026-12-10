@@ -10,7 +10,7 @@ import { latestRate, refreshEcbRates } from './fx';
 import { FairInputsSchema, RunRequestSchema, buildRunRecord, Currency } from '../src/engine/scenario';
 import { newSeed } from '../src/engine/random';
 import { ENGINE_VERSION } from '../src/engine/fair';
-import { buildCostRunRecord, COST_ENGINE_VERSION, CostLineRow, EstimateItemsSchema, FxQuoteApplied } from '../src/engine/costing';
+import { ActualRow, buildCostRunRecord, COST_ENGINE_VERSION, CostLineRow, EstimateItemsSchema, FxQuoteApplied } from '../src/engine/costing';
 import { z } from 'zod';
 import { ingest, IngestRequest } from './ingest';
 import { computeRisk, ensureDefaultParams, loadParams, recomputeRisk, RiskError } from './risk';
@@ -332,14 +332,13 @@ app.post('/api/v1/cost-runs', requireUser, async (req: AuthedRequest, res: Respo
       `/cost_lines?id=in.${inList}&tenant_id=eq.${estimate.tenant_id}&select=id,name,component,unit,currency,quote_low,quote_high,quote_source`,
       { token: user.token });
     if (lines.length !== ids.length) return res.status(422).json({ error: 'estimate refers to cost lines that no longer exist' });
-    const actuals = await db.request<Array<{ cost_line_id: string }>>(
-      `/cost_actuals?cost_line_id=in.${inList}&tenant_id=eq.${estimate.tenant_id}&select=cost_line_id`, { token: user.token });
-    const actualsCount: Record<string, number> = {};
-    for (const a of actuals) actualsCount[a.cost_line_id] = (actualsCount[a.cost_line_id] ?? 0) + 1;
+    // Model B: recorded actuals (invoices, SOWs, contracts) calibrate each line's unit-cost range.
+    const actuals = await db.request<ActualRow[]>(
+      `/cost_actuals?cost_line_id=in.${inList}&tenant_id=eq.${estimate.tenant_id}&select=cost_line_id,unit_cost,currency&limit=50000`, { token: user.token });
 
     const reporting = m.base_currency;
     const fx: FxQuoteApplied[] = [];
-    for (const cur of new Set(lines.map((l) => l.currency))) {
+    for (const cur of new Set([...lines.map((l) => l.currency), ...actuals.map((a) => a.currency)])) {
       if (cur === reporting) continue;
       const quote = await latestRate(db, cur, reporting);
       if (!quote) return res.status(503).json({ error: `no ${cur}/${reporting} exchange rate available yet` });
@@ -348,7 +347,7 @@ app.post('/api/v1/cost-runs', requireUser, async (req: AuthedRequest, res: Respo
 
     const { row, result } = buildCostRunRecord({
       tenantId: estimate.tenant_id, estimateId: estimate.id, userId: user.id, items: items.data, lines,
-      reporting, fx, actualsCount, iterations: parsed.data.iterations, seed: parsed.data.seed ?? newSeed(), isDemo: m.is_demo,
+      reporting, fx, actuals, iterations: parsed.data.iterations, seed: parsed.data.seed ?? newSeed(), isDemo: m.is_demo,
     });
     const [saved] = await db.request<Array<{ id: string; created_at: string }>>('/cost_estimate_runs?select=id,created_at', {
       method: 'POST', prefer: 'return=representation', body: row,

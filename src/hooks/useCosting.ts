@@ -23,7 +23,9 @@ export interface CostRun {
   p10: number; p50: number; p90: number; mean: number | null; basis: string; is_demo: boolean; created_at: string;
   results: {
     p95?: number; durationMs?: number; byComponent?: Record<CostComponent, number>; items?: CostItemResult[];
-    evidence?: Array<{ cost_line_id: string; actuals: number }>;
+    evidence?: Array<{ cost_line_id: string; actuals: number; basis?: 'calibrated' | 'vendor_quote';
+      quote?: { low: number; high: number }; posterior?: { low: number; high: number } | null }>;
+    modelB?: { version: string; minActuals: number; quotePriorStrength: number };
   };
 }
 

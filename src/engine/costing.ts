@@ -4,13 +4,21 @@
  * Each item = unit cost x quantity. Unit cost is lognormal from the cost line's 90% range
  * (vendor quote / list price), matching Model B's log-normal cost structure; quantity is lognormal
  * from its 90% range, or fixed when low = high. Amounts are converted to the reporting currency
- * with recorded FX rates. Model B (Phase 5) will replace the quote range with a posterior from actuals.
+ * with recorded FX rates. Model B: once a line has MIN_ACTUALS recorded actuals, its unit-cost range is the posterior
+ * predictive range from those actuals with the vendor quote as prior (the quote never outweighs real invoices for long).
  */
 import { z } from 'zod';
 import { Rng } from './random';
 import { exceedanceCurve, lognormalFrom90, logHistogram, quantile } from './fair';
+import { updateLossRange as updateLogRange } from './modelA';
 
-export const COST_ENGINE_VERSION = 'cost-mc-1.0.0';
+export const COST_ENGINE_VERSION = 'cost-mc-1.1.0';
+/** Model B v1: unit-cost calibration from recorded actuals (Normal-Inverse-Gamma in log space). */
+export const MODEL_B_VERSION = 'model-b-1.0';
+/** Governance log: a cost line needs at least 3 actuals before its posterior is materially informative. */
+export const MIN_ACTUALS = 3;
+/** The vendor-quote range counts as this many actuals (working default pending review). */
+export const QUOTE_PRIOR_STRENGTH = 3;
 export const CostComponentSchema = z.enum(['labor', 'hardware', 'facilities', 'licensing']);
 export type CostComponent = z.infer<typeof CostComponentSchema>;
 
@@ -119,13 +127,15 @@ export interface CostLineRow {
 }
 export interface FxQuoteApplied { from: 'USD' | 'EUR'; to: 'USD' | 'EUR'; rate: number; date: string; source: string }
 
+export interface ActualRow { cost_line_id: string; unit_cost: number | string; currency: 'USD' | 'EUR' }
+
 /**
- * Builds the cost_estimate_runs row. `fx` must hold a quote for every currency the lines use
- * (from = line currency, to = reporting currency). `actualsCount` is shown as evidence only.
+ * Builds the cost_estimate_runs row. `fx` must hold a quote for every currency the lines and actuals use
+ * (from = that currency, to = reporting currency). Lines with MIN_ACTUALS or more actuals are calibrated (Model B).
  */
 export function buildCostRunRecord(args: {
   tenantId: string; estimateId: string; userId: string; items: EstimateItem[]; lines: CostLineRow[];
-  reporting: 'USD' | 'EUR'; fx: FxQuoteApplied[]; actualsCount: Record<string, number>;
+  reporting: 'USD' | 'EUR'; fx: FxQuoteApplied[]; actuals: ActualRow[];
   iterations: number; seed: number; isDemo?: boolean;
 }) {
   const byId = new Map(args.lines.map((l) => [l.id, l]));
@@ -135,19 +145,35 @@ export function buildCostRunRecord(args: {
     if (!q) throw new Error(`no ${cur}/${args.reporting} rate`);
     return q.rate;
   };
+  // Model B: posterior unit-cost range per line from its actuals, in the reporting currency.
+  const calibrated = new Map<string, { n: number; quote: { low: number; high: number }; posterior: { low: number; high: number } | null }>();
+  for (const line of args.lines) {
+    const r = rate(line.currency);
+    const quote = { low: Number(line.quote_low) * r, high: Number(line.quote_high) * r };
+    const amounts = args.actuals.filter((a) => a.cost_line_id === line.id).map((a) => Number(a.unit_cost) * rate(a.currency)).filter((v) => v > 0);
+    // A fixed-price quote (low = high) still gets a little width so real invoices can move it.
+    const prior = quote.high > quote.low ? quote : { low: quote.low / 1.05, high: quote.high * 1.05 };
+    calibrated.set(line.id, { n: amounts.length, quote, posterior: amounts.length >= MIN_ACTUALS ? updateLogRange(prior, amounts, QUOTE_PRIOR_STRENGTH) : null });
+  }
   const engineItems: CostItemInput[] = args.items.map((it) => {
     const line = byId.get(it.cost_line_id);
     if (!line) throw new Error(`cost line ${it.cost_line_id} not found`);
     const r = rate(line.currency);
+    const quote = { low: Number(line.quote_low) * r, high: Number(line.quote_high) * r };
     return {
       id: line.id, label: `${line.name} (${line.unit})`, component: line.component,
-      unitCost: { low: Number(line.quote_low) * r, high: Number(line.quote_high) * r },
+      unitCost: calibrated.get(line.id)?.posterior ?? quote,
       quantity: { low: it.quantity_low, high: it.quantity_high },
     };
   });
   const result = simulateCost({ items: engineItems, iterations: args.iterations, seed: args.seed });
   const round = (v: number) => Math.round(v * 100) / 100;
-  const evidence = args.items.map((it) => ({ cost_line_id: it.cost_line_id, actuals: args.actualsCount[it.cost_line_id] ?? 0 }));
+  const evidence = args.items.map((it) => {
+    const c = calibrated.get(it.cost_line_id)!;
+    return { cost_line_id: it.cost_line_id, actuals: c.n, basis: c.posterior ? 'calibrated' as const : 'vendor_quote' as const,
+      quote: c.quote, posterior: c.posterior };
+  });
+  const anyCalibrated = evidence.some((e) => e.basis === 'calibrated');
   return {
     result,
     row: {
@@ -160,9 +186,10 @@ export function buildCostRunRecord(args: {
       currency: args.reporting,
       fx: args.fx.filter((f) => f.from !== f.to),
       p10: round(result.p10), p50: round(result.p50), p90: round(result.p90), mean: round(result.mean),
-      basis: 'vendor_quote',
+      basis: anyCalibrated ? (evidence.every((e) => e.basis === 'calibrated') ? 'calibrated' : 'partly_calibrated') : 'vendor_quote',
       results: {
         p95: result.p95, byComponent: result.byComponent, items: result.items, evidence,
+        modelB: { version: MODEL_B_VERSION, minActuals: MIN_ACTUALS, quotePriorStrength: QUOTE_PRIOR_STRENGTH },
         exceedance: result.exceedance, histogram: result.histogram, durationMs: result.durationMs,
       },
       is_demo: args.isDemo ?? false,

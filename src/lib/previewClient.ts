@@ -481,12 +481,11 @@ function previewCostRun(body: Row) {
   const items = EstimateItemsSchema.parse(est.items);
   const lines = tables.cost_lines.filter((l) => items.some((i) => i.cost_line_id === l.id)) as any[];
   const to = tenant.base_currency;
-  const fx = [...new Set(lines.map((l) => l.currency))].filter((c) => c !== to)
+  const actuals = tables.cost_actuals.filter((a) => lines.some((l) => l.id === a.cost_line_id)) as any[];
+  const fx = [...new Set([...lines, ...actuals].map((l) => l.currency))].filter((c) => c !== to)
     .map((c) => ({ from: c, to, rate: c === 'EUR' ? 1.08 : 1 / 1.08, date: new Date().toISOString().slice(0, 10), source: 'preview illustrative rate (not ECB)' }));
-  const actualsCount: Record<string, number> = {};
-  for (const a of tables.cost_actuals) actualsCount[a.cost_line_id] = (actualsCount[a.cost_line_id] ?? 0) + 1;
   const { row } = buildCostRunRecord({
-    tenantId: TENANT, estimateId: est.id, userId: USER.id, items, lines, reporting: to, fx: fx as any, actualsCount,
+    tenantId: TENANT, estimateId: est.id, userId: USER.id, items, lines, reporting: to, fx: fx as any, actuals,
     iterations: Number(body.iterations ?? 10000), seed: newSeed(), isDemo: true,
   });
   const saved = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...row };

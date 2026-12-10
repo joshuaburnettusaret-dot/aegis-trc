@@ -51,16 +51,48 @@ describe('buildCostRunRecord', () => {
   const base = {
     tenantId: 't', estimateId: 'e', userId: 'u', reporting: 'EUR' as const, iterations: 1000, seed: 1,
     items: ids.map((id) => ({ cost_line_id: id, quantity_low: 10, quantity_high: 10 })),
-    lines: [line(ids[0], 'EUR'), line(ids[1], 'USD')], actualsCount: { [ids[0]]: 4 },
+    lines: [line(ids[0], 'EUR'), line(ids[1], 'USD')], actuals: [] as Array<{ cost_line_id: string; unit_cost: number; currency: 'USD' | 'EUR' }>,
   };
   it('converts other-currency lines with the recorded rate', () => {
     const { row } = buildCostRunRecord({ ...base, fx: [{ from: 'USD', to: 'EUR', rate: 0.9, date: '2026-12-09', source: 'ECB' }] });
     expect(row.p50).toBe(500 + 450);
     expect(row.fx).toHaveLength(1);
     expect(row.basis).toBe('vendor_quote');
-    expect(row.results.evidence).toEqual([{ cost_line_id: ids[0], actuals: 4 }, { cost_line_id: ids[1], actuals: 0 }]);
+    expect(row.results.evidence.map((e) => [e.actuals, e.basis])).toEqual([[0, 'vendor_quote'], [0, 'vendor_quote']]);
   });
   it('refuses to run without a needed rate', () => {
     expect(() => buildCostRunRecord({ ...base, fx: [] })).toThrow(/USD\/EUR/);
+  });
+});
+
+describe('Model B calibration from actuals', () => {
+  const id = '00000000-0000-4000-8000-000000000003';
+  const line = { id, name: 'Engineer', component: 'labor' as const, unit: 'hour', currency: 'EUR' as const, quote_low: '60', quote_high: '140', quote_source: 'rate card' };
+  const run = (actuals: Array<{ cost_line_id: string; unit_cost: number; currency: 'USD' | 'EUR' }>) => buildCostRunRecord({
+    tenantId: 't', estimateId: 'e', userId: 'u', reporting: 'EUR', iterations: 20000, seed: 7,
+    items: [{ cost_line_id: id, quantity_low: 100, quantity_high: 100 }], lines: [line], actuals,
+    fx: [{ from: 'USD', to: 'EUR', rate: 0.9, date: '2026-12-09', source: 'ECB' }],
+  }).row;
+  const inv = (v: number, currency: 'USD' | 'EUR' = 'EUR') => ({ cost_line_id: id, unit_cost: v, currency });
+
+  it('keeps the quote range below 3 actuals', () => {
+    const r = run([inv(150), inv(155)]);
+    expect(r.basis).toBe('vendor_quote');
+    expect(r.results.evidence[0]).toMatchObject({ actuals: 2, basis: 'vendor_quote', posterior: null });
+  });
+  it('calibrates toward invoices from 3 actuals, converting currency', () => {
+    const quoteOnly = run([]);
+    const r = run([inv(150), inv(160), inv(170, 'USD'), inv(155)]);
+    expect(r.basis).toBe('calibrated');
+    const ev = r.results.evidence[0];
+    expect(ev).toMatchObject({ actuals: 4, basis: 'calibrated' });
+    expect(Math.sqrt(ev.posterior!.low * ev.posterior!.high)).toBeGreaterThan(115); // quote centre 92, invoices ~154, weights 3:4 -> ~123
+    expect(r.p50).toBeGreaterThan(quoteOnly.p50 * 1.2);
+    expect(r.results.modelB.version).toBe('model-b-1.0');
+  });
+  it('many consistent invoices narrow the interval', () => {
+    const wide = run([]);
+    const narrow = run(Array.from({ length: 30 }, (_, i) => inv(98 + (i % 5))));
+    expect(narrow.p90 / narrow.p10).toBeLessThan(wide.p90 / wide.p10);
   });
 });
