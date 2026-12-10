@@ -8,7 +8,10 @@ This repository is the consolidated baseline (v2.2.0) of the MGX-generated proto
 
 - v2.1 (v2.0 + v2.0.6 server/admin/DLQ/Trust page + v2.1 Docker) merged with the Feb 2026 "v2.2 (2)" test, type and dependency fixes.
 - Hardcoded Supabase keys removed. Configure through environment variables (see `.env.example`); `src/lib/supabase-secure.ts` is the client.
-- Most screens still render demo data, login is mocked, and the Monte Carlo engine is a browser-side placeholder. See the deployment baseline doc in the project for the phased plan.
+- Phase 1 (done): self-hosted Docker stack (`deploy/`), CRQ schema with tenant RLS (`supabase/migrations/`), real login, and live tenant data on Overview, Events, Assets, Access Control and Audit Trail. Other tabs still show sample content and say so on screen.
+- Next: Phase 2, the FAIR Monte Carlo engine. See `docs/phase1-plan.md` for the roadmap.
+
+Deploying: see [deploy/README.md](deploy/README.md).
 
 Legacy generator notes and the v2.2 pre-release reports are kept in `docs/legacy/` for reference.
 

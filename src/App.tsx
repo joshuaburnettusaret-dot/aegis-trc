@@ -8,6 +8,9 @@ import { TrustPage } from '@/components/pages/TrustPage';
 import { ResetPassword } from '@/components/ResetPassword';
 import { NoTenant } from '@/components/NoTenant';
 import { Toaster } from 'sonner';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false, retry: 1 } } });
 import { TooltipProvider } from '@/components/ui/tooltip';
 
 function AppRoutes() {
@@ -53,6 +56,7 @@ function AppRoutes() {
 
 function App() {
   return (
+    <QueryClientProvider client={queryClient}>
     <TooltipProvider>
       <AuthProvider>
         <Router>
@@ -70,6 +74,7 @@ function App() {
         </Router>
       </AuthProvider>
     </TooltipProvider>
+    </QueryClientProvider>
   );
 }
 

@@ -1,15 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { AlertTriangle, Activity, Database, Settings, LogOut, Puzzle, FileText } from 'lucide-react';
-import { ThreatCard } from '@/components/ThreatCard';
-import { ThreatExplorer } from '@/components/ThreatExplorer';
-import { AssetRiskView } from '@/components/AssetRiskView';
+import { AlertTriangle, Activity, Database, LogOut, Puzzle, FileText } from 'lucide-react';
 import { ReportsView } from '@/components/ReportsView';
 import { TrendChart } from '@/components/TrendChart';
-import { DataConnectionStatus } from '@/components/DataConnectionStatus';
 import { CostOverviewCard } from '@/components/CostOverviewCard';
 import { ConfigurationProfile } from '@/components/ConfigurationProfile';
 import { TechnicalDebtTracker } from '@/components/TechnicalDebtTracker';
@@ -20,37 +15,36 @@ import { RiskDataOntologyNormalizer } from '@/components/RiskDataOntologyNormali
 import { ThreatAssetCorrelationEngine } from '@/components/ThreatAssetCorrelationEngine';
 import { RiskDataVersionControl } from '@/components/RiskDataVersionControl';
 import { IntegrationMarketplace } from '@/components/IntegrationMarketplace';
-import { TenantAccessControl } from '@/components/TenantAccessControl';
-import { UnifiedAuditTrail } from '@/components/UnifiedAuditTrail';
 import { LicenseDisplay } from '@/components/LicenseDisplay';
-import { useRealTimeData } from '@/hooks/useRealTimeData';
 import { useAuth } from '@/components/AuthProvider';
+import { AssetInventory } from '@/components/crq/AssetInventory';
+import { EventsView, EventsTable } from '@/components/crq/EventsView';
+import { MembersPanel } from '@/components/crq/MembersPanel';
+import { AuditLogView } from '@/components/crq/AuditLogView';
+import { TenantSwitcher } from '@/components/crq/TenantSwitcher';
+import { SampleDataNotice, EmptyState } from '@/components/crq/SampleDataNotice';
+import { useAssets, useEntities, useEvents, useSimulationRuns, formatMoney } from '@/hooks/useCrqData';
 
 export default function Dashboard() {
   const [activeTab, setActiveTab] = useState('overview');
-  const { threatData, assetData } = useRealTimeData();
-  const { user, signOut } = useAuth();
+  const { user, signOut, currentTenant } = useAuth();
+  const entities = useEntities();
+  const assets = useAssets();
+  const events = useEvents();
+  const runs = useSimulationRuns(1);
 
-  const [metrics, setMetrics] = useState({
-    criticalThreats: 12,
-    activeIncidents: 3,
-    assetsMonitored: 1247,
-    riskScore: 73
-  });
-
-  useEffect(() => {
-    // Simulate real-time updates
-    const interval = setInterval(() => {
-      setMetrics(prev => ({
-        ...prev,
-        criticalThreats: Math.max(0, prev.criticalThreats + Math.floor(Math.random() * 3) - 1),
-        activeIncidents: Math.max(0, prev.activeIncidents + Math.floor(Math.random() * 2) - 1),
-        riskScore: Math.min(100, Math.max(0, prev.riskScore + Math.floor(Math.random() * 6) - 3))
-      }));
-    }, 30000);
-
-    return () => clearInterval(interval);
-  }, []);
+  const metrics = useMemo(() => {
+    const since = Date.now() - 30 * 24 * 3600 * 1000;
+    const severe = (events.data ?? []).filter(
+      (e) => (e.canonical_tier === 'Critical' || e.canonical_tier === 'High') && new Date(e.occurred_at).getTime() >= since
+    ).length;
+    return {
+      severeEvents30d: severe,
+      entities: entities.data?.length ?? 0,
+      assets: assets.data?.length ?? 0,
+      latestRun: runs.data?.[0] ?? null,
+    };
+  }, [events.data, entities.data, assets.data, runs.data]);
 
   const handleSignOut = async () => {
     await signOut();
@@ -68,17 +62,10 @@ export default function Dashboard() {
                 <h1 className="text-2xl font-bold text-white">Aegis TRC</h1>
                 <LicenseDisplay />
               </div>
-              <Badge variant="outline" className="border-green-500 text-green-400">
-                <Activity className="h-3 w-3 mr-1" />
-                Live Monitoring
-              </Badge>
+              <TenantSwitcher />
             </div>
             <div className="flex items-center space-x-4">
-              <span className="text-slate-300">Welcome, {user?.username}</span>
-              <Button variant="outline" size="sm" className="border-slate-600 text-blue-800 hover:bg-slate-700">
-                <Settings className="h-4 w-4 mr-2" />
-                Settings
-              </Button>
+              <span className="text-slate-300">{user?.email}</span>
               <Button variant="outline" size="sm" onClick={handleSignOut} className="border-slate-600 text-blue-800 hover:bg-slate-700">
                 <LogOut className="h-4 w-4 mr-2" />
                 Sign Out
@@ -89,51 +76,17 @@ export default function Dashboard() {
       </header>
 
       <div className="container mx-auto px-6 py-8">
-        {/* Key Metrics */}
+        {/* Key Metrics (live from this tenant's data) */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-          <Card className="bg-slate-800/50 border-slate-700">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-slate-300">Critical Threats</CardTitle>
-              <AlertTriangle className="h-4 w-4 text-red-400" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-white">{metrics.criticalThreats}</div>
-              <p className="text-xs text-slate-400">+2 from last hour</p>
-            </CardContent>
-          </Card>
-
-          <Card className="bg-slate-800/50 border-slate-700">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-slate-300">Active Incidents</CardTitle>
-              <Activity className="h-4 w-4 text-orange-400" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-white">{metrics.activeIncidents}</div>
-              <p className="text-xs text-slate-400">-1 from last hour</p>
-            </CardContent>
-          </Card>
-
-          <Card className="bg-slate-800/50 border-slate-700">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-slate-300">Assets Monitored</CardTitle>
-              <Database className="h-4 w-4 text-blue-400" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-white">{metrics.assetsMonitored.toLocaleString()}</div>
-              <p className="text-xs text-slate-400">+12 new assets</p>
-            </CardContent>
-          </Card>
-
-          <Card className="bg-slate-800/50 border-slate-700">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-slate-300">Risk Score</CardTitle>
-              <Activity className="h-4 w-4 text-yellow-400" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-white">{metrics.riskScore}/100</div>
-              <p className="text-xs text-slate-400">Medium risk level</p>
-            </CardContent>
-          </Card>
+          <Kpi title="Critical/High events (30 days)" icon={<AlertTriangle className="h-4 w-4 text-red-400" />}
+            value={String(metrics.severeEvents30d)} note="Canonical tier Critical or High" />
+          <Kpi title="Entities" icon={<Activity className="h-4 w-4 text-orange-400" />}
+            value={String(metrics.entities)} note="Organisations assessed" />
+          <Kpi title="Assets" icon={<Database className="h-4 w-4 text-blue-400" />}
+            value={metrics.assets.toLocaleString()} note="Classified into asset × control buckets" />
+          <Kpi title="Latest P90 annual loss" icon={<Activity className="h-4 w-4 text-yellow-400" />}
+            value={metrics.latestRun ? formatMoney(metrics.latestRun.p90, metrics.latestRun.currency) : '—'}
+            note={metrics.latestRun ? `P50 ${formatMoney(metrics.latestRun.p50, metrics.latestRun.currency)} · ${new Date(metrics.latestRun.created_at).toLocaleDateString()}` : 'No simulation run yet'} />
         </div>
 
         {/* Main Content Tabs */}
@@ -143,7 +96,7 @@ export default function Dashboard() {
               Overview
             </TabsTrigger>
             <TabsTrigger value="threats" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
-              Threats
+              Events
             </TabsTrigger>
             <TabsTrigger value="assets" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
               Assets
@@ -174,61 +127,44 @@ export default function Dashboard() {
           </TabsList>
 
           <TabsContent value="overview" className="space-y-6">
+            <Card className="bg-slate-800/50 border-slate-700">
+              <CardHeader>
+                <CardTitle className="text-white">Recent risk events</CardTitle>
+                <CardDescription className="text-slate-400">Latest normalised events for {currentTenant?.name}</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {(events.data ?? []).length === 0
+                  ? <EmptyState title="No events yet" body="Events appear once a data source is connected." />
+                  : <EventsTable events={(events.data ?? []).slice(0, 8)} compact />}
+              </CardContent>
+            </Card>
+
+            <SampleDataNotice what="The cost overview and trend chart below" />
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Cost Overview Card */}
               <CostOverviewCard />
-              
-              {/* Recent Threats */}
               <Card className="lg:col-span-2 bg-slate-800/50 border-slate-700">
                 <CardHeader>
-                  <CardTitle className="text-white">Recent Threat Indicators</CardTitle>
-                  <CardDescription className="text-slate-400">
-                    Latest threats detected in your environment
-                  </CardDescription>
+                  <CardTitle className="text-white">Threat Trends (Last 30 Days)</CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                  {threatData.slice(0, 5).map((threat, index) => (
-                    <ThreatCard key={index} threat={threat} />
-                  ))}
+                <CardContent>
+                  <TrendChart />
                 </CardContent>
               </Card>
             </div>
-
-            {/* Trend Chart */}
-            <Card className="bg-slate-800/50 border-slate-700">
-              <CardHeader>
-                <CardTitle className="text-white">Threat Trends (Last 30 Days)</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <TrendChart />
-              </CardContent>
-            </Card>
-
-            {/* Data Connection Status - Moved to bottom of overview */}
-            <Card className="bg-slate-800/50 border-slate-700">
-              <CardHeader>
-                <CardTitle className="text-white">Data Connection Status</CardTitle>
-                <CardDescription className="text-slate-400">
-                  Monitor the status of all data source connections
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <DataConnectionStatus />
-              </CardContent>
-            </Card>
           </TabsContent>
 
           <TabsContent value="threats">
-            <ThreatExplorer threats={threatData} />
+            <EventsView />
           </TabsContent>
 
           <TabsContent value="assets">
-            <AssetRiskView assets={assetData} />
+            <AssetInventory />
           </TabsContent>
 
           <TabsContent value="crq" className="space-y-6">
             <div className="grid grid-cols-1 gap-6">
               {/* CRQ Analytics Section */}
+              <SampleDataNotice what="The simulator and model screens in this tab (the real FAIR engine arrives in Phase 2)" />
               <div className="space-y-6">
                 <CRQQuantificationEngine />
                 <MonteCarloSimulator />
@@ -249,31 +185,49 @@ export default function Dashboard() {
             </div>
           </TabsContent>
 
-          <TabsContent value="debt">
+          <TabsContent value="debt" className="space-y-6">
+            <SampleDataNotice what="Tech Debt" />
             <TechnicalDebtTracker />
           </TabsContent>
 
           <TabsContent value="reports" className="space-y-6">
+            <SampleDataNotice what="Reports" />
             <ReportsView />
           </TabsContent>
 
-          <TabsContent value="integrations">
+          <TabsContent value="integrations" className="space-y-6">
+            <SampleDataNotice what="The integration marketplace" />
             <IntegrationMarketplace />
           </TabsContent>
 
           <TabsContent value="access">
-            <TenantAccessControl />
+            <MembersPanel />
           </TabsContent>
 
           <TabsContent value="audit">
-            <UnifiedAuditTrail />
+            <AuditLogView />
           </TabsContent>
 
-          <TabsContent value="config">
+          <TabsContent value="config" className="space-y-6">
+            <SampleDataNotice what="Configuration" />
             <ConfigurationProfile />
           </TabsContent>
         </Tabs>
       </div>
     </div>
+  );
+}
+function Kpi({ title, icon, value, note }: { title: string; icon: React.ReactNode; value: string; note: string }) {
+  return (
+    <Card className="bg-slate-800/50 border-slate-700">
+      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+        <CardTitle className="text-sm font-medium text-slate-300">{title}</CardTitle>
+        {icon}
+      </CardHeader>
+      <CardContent>
+        <div className="text-2xl font-bold text-white">{value}</div>
+        <p className="text-xs text-slate-400">{note}</p>
+      </CardContent>
+    </Card>
   );
 }
