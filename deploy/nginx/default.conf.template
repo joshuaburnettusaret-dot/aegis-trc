@@ -1,3 +1,7 @@
+# Sign-in and password-reset attempts per client address (GoTrue has its own limits too).
+limit_req_zone $binary_remote_addr zone=auth_login:10m rate=30r/m;
+limit_req_status 429;
+
 server {
     listen 8080;
     server_name _;
@@ -10,16 +14,37 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    # Ignored by browsers over plain HTTP; takes effect once TLS is terminated in front.
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Cross-Origin-Opener-Policy "same-origin" always;
     add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
 
     gzip on;
     gzip_types text/plain text/css application/javascript application/json image/svg+xml;
 
+    # No add_header inside the locations below: nginx would then drop the security headers above.
+    # Cache-Control is set with expires instead.
+
     # Runtime config: the public anon key, injected at container start (not baked into the build).
     location = /env.js {
         default_type application/javascript;
-        add_header Cache-Control "no-store" always;
+        expires -1;
         return 200 "window.__AEGIS_ENV__={supabaseAnonKey:'${SUPABASE_ANON_KEY}'};";
+    }
+
+    location ~ ^/auth/v1/(token|recover|otp|magiclink)$ {
+        limit_req zone=auth_login burst=20 nodelay;
+        error_page 429 = @auth_rate_limited;
+        rewrite ^/auth/v1/(.*)$ /$1 break;
+        proxy_pass http://auth:9999;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location @auth_rate_limited {
+        default_type application/json;
+        return 429 '{"error":"too_many_requests","error_description":"Too many sign-in attempts. Wait a minute and try again.","msg":"Too many sign-in attempts. Wait a minute and try again."}';
     }
 
     location /auth/v1/ {
@@ -53,12 +78,11 @@ server {
 
     location /assets/ {
         expires 1y;
-        add_header Cache-Control "public, immutable";
         try_files $uri =404;
     }
 
     location / {
-        add_header Cache-Control "no-cache";
+        expires -1;
         try_files $uri $uri/ /index.html;
     }
 }

@@ -156,6 +156,12 @@ services:
       - ./db/backup.sh:/backup.sh:ro
       - ${BACKUP_DIR:-./backups}:/backups
     entrypoint: ["bash", "/backup.sh"]
+    # Healthy while a non-empty backup from the last 26 hours exists (replaces the image's own pg_isready check).
+    healthcheck:
+      test: ["CMD-SHELL", "find /backups -maxdepth 1 -name 'aegis-trc-*.dump' -size +0 -mmin -1560 | grep -q ."]
+      interval: 5m
+      timeout: 10s
+      start_period: 10m
 
 volumes:
   db-data:

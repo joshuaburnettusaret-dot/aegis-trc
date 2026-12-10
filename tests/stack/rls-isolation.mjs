@@ -443,5 +443,15 @@ check('anonymous sees nothing', (anonData ?? []).length === 0);
 const { data: refData } = await alice.client.from('asset_classes').select('id');
 check('taxonomy seeded (8 asset classes)', refData?.length === 8);
 
+// Gateway and API defaults
+const page = await fetch(`${url}/`);
+const csp = page.headers.get('content-security-policy') ?? '';
+check('app page carries CSP and frame protection', csp.includes("frame-ancestors 'none'") && page.headers.get('x-frame-options') === 'DENY');
+const badJson = await fetch(`${url}/api/v1/simulations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad' });
+const badText = await badJson.text();
+check('API errors are JSON without stack traces', badJson.status === 400 && badText.startsWith('{') && !/\bat |node_modules|\/app\//.test(badText), badText.slice(0, 120));
+const anonIngest = await fetch(`${url}/api/v1/ingest`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+check('ingest requires sign-in before reading the body', anonIngest.status === 401);
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

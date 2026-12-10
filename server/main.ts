@@ -45,16 +45,21 @@ const requireUser = (req: AuthedRequest, res: Response, next: NextFunction) => {
   next();
 };
 
-// Simple per-user limit: 20 runs per 10 minutes.
+// Simple per-user limits over a 10-minute window: 20 runs, 120 telemetry imports.
 const recent = new Map<string, number[]>();
-const rateLimited = (userId: string) => {
+const rateLimited = (userId: string, bucket = 'runs', max = 20) => {
   const now = Date.now();
-  const list = (recent.get(userId) ?? []).filter((t) => now - t < 10 * 60 * 1000);
-  if (list.length >= 20) return true;
+  const key = `${bucket}:${userId}`;
+  const list = (recent.get(key) ?? []).filter((t) => now - t < 10 * 60 * 1000);
+  if (list.length >= max) return true;
   list.push(now);
-  recent.set(userId, list);
+  recent.set(key, list);
   return false;
 };
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, list] of recent) if (!list.some((t) => now - t < 10 * 60 * 1000)) recent.delete(k);
+}, 10 * 60 * 1000).unref();
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, engine: ENGINE_VERSION, costEngine: COST_ENGINE_VERSION }));
 
@@ -127,8 +132,10 @@ function fail(res: Response, e: unknown, what: string) {
 }
 
 // Telemetry ingestion (adapter output). Used by connectors and by analysts importing exports.
-app.post('/api/v1/ingest', express.json({ limit: '10mb' }), requireUser, async (req: AuthedRequest, res: Response) => {
+// Sign-in is checked before the (large) body is parsed.
+app.post('/api/v1/ingest', requireUser, express.json({ limit: '10mb' }), async (req: AuthedRequest, res: Response) => {
   const user = req.user!;
+  if (rateLimited(user.id, 'ingest', 120)) return res.status(429).json({ error: 'too many imports; try again in a few minutes' });
   const parsed = IngestRequest.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'invalid records', details: parsed.error.issues.slice(0, 20) });
   try {
@@ -294,7 +301,7 @@ app.post('/api/v1/connectors/:id/sync', requireUser, async (req: AuthedRequest, 
     const rows = await db.request<Array<{ tenant_id: string }>>(`/connectors?id=eq.${req.params.id}&select=tenant_id`, { token: user.token });
     if (!rows[0]) return res.status(404).json({ error: 'connector not found' });
     if (!canAnalyse(await membership(user, rows[0].tenant_id))) return res.status(403).json({ error: 'analyst role required to sync' });
-    res.json(await syncConnector(db, CONNECTOR_KEY, req.params.id, user.id, log));
+    res.json(await syncConnector(db, CONNECTOR_KEY, String(req.params.id), user.id, log));
   } catch (e) { fail(res, e, 'sync'); }
 });
 
@@ -363,6 +370,20 @@ app.post('/api/v1/cost-runs', requireUser, async (req: AuthedRequest, res: Respo
     res.status(500).json({ error: 'cost estimate failed' });
   }
 });
+
+app.use('/api', (_req: Request, res: Response) => res.status(404).json({ error: 'not found' }));
+
+// Errors never echo stack traces or file paths to the caller.
+app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+  const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) log(`error: ${err.stack}`);
+  const message = err.type === 'entity.too.large' ? 'request body too large'
+    : err.type === 'entity.parse.failed' ? 'request body is not valid JSON'
+    : status === 500 ? 'internal error' : 'invalid request';
+  res.status(status).json({ error: message });
+});
+
+process.on('unhandledRejection', (e) => log(`error: unhandled rejection ${(e as Error)?.stack ?? e}`));
 
 const port = Number(process.env.PORT ?? 4000);
 app.listen(port, () => log(`aegis-trc api listening on ${port} (${ENGINE_VERSION})`));

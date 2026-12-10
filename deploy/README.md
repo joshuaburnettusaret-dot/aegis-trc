@@ -20,7 +20,8 @@ Then open `SITE_URL` and sign in. Optional walkthrough data: `./seed-demo.sh adm
 - Put a TLS reverse proxy (Caddy, Traefik or nginx with Let's Encrypt) in front of port `HTTP_PORT`. Only that port is published; Postgres, auth and REST are internal.
 - Signup is off. Admins add existing users from Access Control; create users with `bootstrap.sh` or the GoTrue admin API until invites are added.
 - Migrations in `supabase/migrations` run on every `up` and are applied once each.
-- Backups: `pg_dump` daily into `BACKUP_DIR`, kept `BACKUP_KEEP_DAYS` days. Copy them off the host.
+- Backups: `pg_dump` daily into `BACKUP_DIR`, kept `BACKUP_KEEP_DAYS` days. Copy them off the host. The `backup` container reports unhealthy when no good backup is newer than 26 hours.
+- Gateway defaults: CSP, frame denial, HSTS (effective once your TLS proxy serves HTTPS), and a sign-in limit of 30 attempts a minute per client address (burst 20). Behind a TLS proxy, every client shares the proxy's address unless you forward the real one, so raise the limit in `nginx/default.conf.template` for large sites.
 - Keep `.env` secret. Rotating `JWT_SECRET` requires regenerating `ANON_KEY` and `SERVICE_ROLE_KEY` and signs everyone out.
 - Upgrades: `git pull && docker compose up -d --build`.
 

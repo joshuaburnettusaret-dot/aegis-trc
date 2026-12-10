@@ -8,6 +8,7 @@ COPY . .
 RUN pnpm run build:server
 
 FROM node:22-alpine
+ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /app/dist-server/main.mjs ./main.mjs
 USER node
