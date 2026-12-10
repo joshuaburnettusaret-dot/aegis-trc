@@ -85,6 +85,83 @@ export const serviceNow: Adapter = {
 function snBase(ctx: PullContext) { return `${new URL(ctx.config.instance_url).origin}/api/now/table/${ctx.config.table || 'cmdb_ci_server'}`; }
 function snAuth(ctx: PullContext) { return { authorization: `Basic ${Buffer.from(`${ctx.secret.username}:${ctx.secret.password}`).toString('base64')}` }; }
 
+// ---------- ServiceNow security incident costs ----------
+/** Amount from a ServiceNow field read with sysparm_display_value=all: currency values can look like "USD;1234.5" or "$1,234.50". */
+export function snAmount(v: unknown): number | null {
+  const raw = v && typeof v === 'object' ? (v as { value?: unknown }).value ?? (v as { display_value?: unknown }).display_value : v;
+  const m = /-?\d+(\.\d+)?/.exec(String(raw ?? '').replace(/^[A-Z]{3};/, '').replace(/,/g, ''));
+  const n = m ? Number(m[0]) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+const dv = (v: unknown) => (v && typeof v === 'object' ? (v as { display_value?: string }).display_value : v);
+const val = (v: unknown) => (v && typeof v === 'object' ? (v as { value?: string }).value : v);
+
+export function mapIncidentCost(r: Record<string, unknown>, costField: string, secondaryField: string | undefined, currency: 'USD' | 'EUR') {
+  const id = str(val(r.sys_id));
+  const primary = snAmount(r[costField]) ?? 0;
+  const secondary = secondaryField ? snAmount(r[secondaryField]) ?? 0 : 0;
+  const opened = str(val(r.opened_at)) ?? str(val(r.sys_created_on));
+  if (!id || primary + secondary <= 0 || !opened) return null;
+  const ci = str(dv(r.cmdb_ci));
+  const when = new Date(opened.replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(opened) ? '' : 'Z'));
+  if (Number.isNaN(when.getTime())) return null;
+  return {
+    loss_id: id, title: [str(dv(r.number)), str(dv(r.short_description))].filter(Boolean).join(' ').slice(0, 300) || null,
+    // Unmatched or missing CI: counted as an internal server loss (working default) and reported in the sync summary.
+    occurred_at: when.toISOString(), asset_ref: ci ? hostKey(ci) : null, asset_class: 'INT_SERVER',
+    primary_amount: primary, secondary_amount: secondary, currency,
+  };
+}
+
+export const serviceNowLosses: Adapter = {
+  kind: 'servicenow-incident-costs',
+  vendor: 'ServiceNow',
+  product: 'Security Incident costs',
+  reads: ['security incidents that carry a cost, with the affected configuration item and the date'],
+  permissions: ['Integration user with the sn_si.read role (read-only access to security incidents) and read access to the cost fields'],
+  fields: [
+    { name: 'instance_url', label: 'Instance URL', placeholder: 'https://example.service-now.com' },
+    { name: 'username', label: 'Integration username', secret: true },
+    { name: 'password', label: 'Password', secret: true },
+    { name: 'table', label: 'Incident table', optional: true, placeholder: 'sn_si_incident' },
+    { name: 'cost_field', label: 'Direct cost field', placeholder: 'u_total_cost', help: 'Response, recovery, replacement and lost productivity.' },
+    { name: 'secondary_cost_field', label: 'Fines and legal cost field', optional: true, placeholder: 'u_regulatory_cost' },
+    { name: 'currency', label: 'Currency of those fields', options: [{ value: 'EUR', label: 'EUR' }, { value: 'USD', label: 'USD' }] },
+    { name: 'query', label: 'Encoded query filter', optional: true, placeholder: 'state=3' },
+  ],
+  configSchema: z.object({
+    instance_url: z.string().trim().refine((u) => vendorUrl(u, ['service-now.com', 'servicenowservices.com']), 'your https://….service-now.com instance'),
+    table: z.string().trim().regex(/^[a-z][a-z0-9_]{1,79}$/).optional().or(z.literal('')),
+    cost_field: z.string().trim().regex(/^[a-z][a-z0-9_]{1,79}$/),
+    secondary_cost_field: z.string().trim().regex(/^[a-z][a-z0-9_]{1,79}$/).optional().or(z.literal('')),
+    currency: z.enum(['USD', 'EUR']),
+    query: z.string().trim().max(500).regex(/^[^\s]*$/).optional().or(z.literal('')),
+  }) as unknown as z.ZodType<Record<string, string>>,
+  secretSchema: z.object({ username: z.string().trim().min(2), password: z.string().min(6) }),
+
+  async test(ctx) {
+    await requestJson(ctx, 'servicenow', `${lossBase(ctx)}?sysparm_limit=1&sysparm_fields=sys_id,${ctx.config.cost_field}`, { headers: snAuth(ctx) });
+  },
+
+  async *pull(ctx): AsyncGenerator<AdapterBatch> {
+    const cost = ctx.config.cost_field;
+    const sec = ctx.config.secondary_cost_field || undefined;
+    const fields = ['sys_id', 'number', 'short_description', 'cmdb_ci', 'opened_at', 'sys_created_on', cost, ...(sec ? [sec] : [])].join(',');
+    // Every incident with a cost: costs are revised while incidents are worked, so the whole set is read each sync.
+    const query = [sec ? `${cost}>0^OR${sec}>0` : `${cost}>0`, ctx.config.query, 'ORDERBYopened_at'].filter(Boolean).join('^');
+    for (let offset = 0; offset < 200_000; offset += 1000) {
+      const q = new URLSearchParams({ sysparm_fields: fields, sysparm_query: query, sysparm_limit: '1000', sysparm_offset: String(offset),
+        sysparm_display_value: 'all', sysparm_exclude_reference_link: 'true' });
+      const body: { result?: Array<Record<string, unknown>> } = await requestJson(ctx, 'servicenow', `${lossBase(ctx)}?${q}`, { headers: snAuth(ctx) });
+      const list = body.result ?? [];
+      const records = list.map((r) => mapIncidentCost(r, cost, sec, ctx.config.currency as 'USD' | 'EUR')).filter((x): x is NonNullable<typeof x> => !!x);
+      if (records.length) yield { kind: 'loss', records };
+      if (list.length < 1000) break;
+    }
+  },
+};
+function lossBase(ctx: PullContext) { return `${new URL(ctx.config.instance_url).origin}/api/now/table/${ctx.config.table || 'sn_si_incident'}`; }
+
 // ---------- Jira Service Management Assets ----------
 interface AssetsObject { id?: string; objectKey?: string; label?: string; objectType?: { name?: string };
   attributes?: Array<{ objectTypeAttribute?: { name?: string }; objectAttributeValues?: Array<{ value?: string; displayValue?: string }> }> }

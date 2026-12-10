@@ -202,9 +202,11 @@ export function RiskRegister() {
               {r.params_version.includes('working-default')
                 ? 'Model parameters are the design package working defaults, pending CIO/CISO review (Configuration tab).'
                 : `Model parameters: approved set ${r.params_version} (Configuration tab).`}{' '}
-              {res.externalLoss?.used && (res.externalLoss.bucketsUsing ?? 0) > 0
-                ? 'Loss size blends a share of each asset\'s value with public breach losses at similar organisations (below); your own incident costs will take precedence once connected.'
-                : 'Loss size is a default share of asset value until public breach evidence or incident cost data is available.'}
+              {(res.customerLoss?.incidents ?? 0) > 0
+                ? `Loss size uses ${res.customerLoss!.incidents === 1 ? 'the incident loss' : `the ${res.customerLoss!.incidents} incident losses`} you recorded (affecting ${res.customerLoss!.bucketsUsing} asset group${res.customerLoss!.bucketsUsing === 1 ? '' : 's'}), on top of asset values${res.externalLoss?.used && (res.externalLoss.bucketsUsing ?? 0) > 0 ? ' and public breach losses' : ''}.`
+                : res.externalLoss?.used && (res.externalLoss.bucketsUsing ?? 0) > 0
+                  ? 'Loss size blends a share of each asset\'s value with public breach losses at similar organisations (below); your own incident costs take precedence once recorded.'
+                  : 'Loss size is a default share of asset value until public breach evidence or your own incident costs are available.'}
             </p>
             {res.externalLoss?.used && (res.externalLoss.bucketsUsing ?? 0) > 0 && (
               <p className="text-xs text-slate-400">

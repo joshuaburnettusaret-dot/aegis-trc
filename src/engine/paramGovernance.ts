@@ -38,6 +38,7 @@ const FIXED: Record<string, { group: ParamGroup; label: string; unit: string }> 
   'loss.external.credibilityK': { group: 'loss', label: 'Public breach data: credibility constant (k)', unit: 'incidents' },
   'loss.external.maxWeight': { group: 'loss', label: 'Public breach data: maximum weight (0 = off)', unit: 'probability' },
   'loss.external.minEvents': { group: 'loss', label: 'Public breach data: fewest matching incidents', unit: 'incidents' },
+  'loss.customer.priorStrength': { group: 'loss', label: 'Own incident losses: starting range counts as', unit: 'incidents' },
   'nFull.tef': { group: 'learning', label: 'Full confidence after (threat events)', unit: 'pseudo-observations' },
   'nFull.vuln': { group: 'learning', label: 'Full confidence after (findings)', unit: 'pseudo-observations' },
   'nFull.loss': { group: 'learning', label: 'Full confidence after (loss events)', unit: 'pseudo-observations' },

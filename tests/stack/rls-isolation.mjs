@@ -317,6 +317,40 @@ check('bucket records public evidence and value-based range', !!extBucket?.loss.
 const { data: profAudit } = await alice.client.from('audit_events').select('details').eq('tenant_id', tA).eq('target_type', 'tenants');
 check('profile change audited', (profAudit ?? []).some((a) => a.details?.industry_naics === '52'));
 
+// The organisation's own incident losses (ITSM / finance) update loss sizes
+const lossBatch = { kind: 'loss', entity_id: ent?.id, source_system: 'Stack ITSM', records: [
+  { loss_id: 'L-1', title: 'Ransomware on legacy server', occurred_at: now, asset_ref: 'srv-legacy-1', primary_amount: 250000, secondary_amount: 40000, currency: 'EUR' },
+  { loss_id: 'L-2', title: 'Web defacement', occurred_at: now, asset_class: 'EXT_WEB', primary_amount: 12000, currency: 'EUR' }] };
+const veraLoss = await api('/v1/ingest', vera.token, lossBatch);
+check('viewer cannot record losses', veraLoss.status === 403, String(veraLoss.status));
+const bobLoss = await api('/v1/ingest', bob.token, lossBatch);
+check('outsider cannot record losses in another tenant', bobLoss.status === 404, String(bobLoss.status));
+const { error: directLoss } = await alice.client.from('loss_events').insert({ tenant_id: tA, entity_id: ent?.id, asset_class: 'EXT_WEB',
+  source_system: 'x', loss_ref: 'x', occurred_at: '2026-01-01', primary_amount: 1, currency: 'EUR' });
+check('users cannot write losses directly', !!directLoss);
+const loss1 = await api('/v1/ingest', ana.token, lossBatch);
+check('analyst records incident losses', loss1.status === 201 && loss1.json?.losses === 2 && loss1.json?.unmatched_assets === 0, JSON.stringify(loss1.json)?.slice(0, 200));
+const { data: lossRows } = await vera.client.from('loss_events').select('loss_ref,asset_id,asset_class').eq('tenant_id', tA).order('loss_ref');
+check('loss matched to the existing asset', !!lossRows?.[0]?.asset_id && lossRows?.[1]?.asset_id === null && lossRows?.[1]?.asset_class === 'EXT_WEB', JSON.stringify(lossRows));
+const loss2 = await api('/v1/ingest', ana.token, lossBatch);
+check('unchanged losses are not rewritten', loss2.json?.losses === 0, JSON.stringify(loss2.json)?.slice(0, 120));
+const loss3 = await api('/v1/ingest', ana.token, { ...lossBatch, records: [{ ...lossBatch.records[1], primary_amount: 15000 }] });
+check('revised loss amount updates in place', loss3.json?.losses === 1, JSON.stringify(loss3.json)?.slice(0, 120));
+const rrLoss = await api('/v1/risk-runs', ana.token, { tenant_id: tA });
+check('own losses feed the risk run', rrLoss.json?.results?.customerLoss?.incidents === 2 && rrLoss.json?.results?.customerLoss?.bucketsUsing >= 1
+  && rrLoss.json?.results?.buckets?.some((b) => b.loss.customer?.n >= 1), JSON.stringify(rrLoss.json?.results?.customerLoss));
+const { data: bobLosses } = await bob.client.from('loss_events').select('id').eq('tenant_id', tA);
+check("bob cannot read alice's losses", (bobLosses ?? []).length === 0);
+const l2id = (await alice.client.from('loss_events').select('id').eq('tenant_id', tA).eq('loss_ref', 'L-2')).data?.[0]?.id;
+await ana.client.from('loss_events').delete().eq('id', l2id);
+const { data: stillThere } = await alice.client.from('loss_events').select('id').eq('id', l2id);
+check('analyst cannot delete losses', (stillThere ?? []).length === 1);
+const { error: delErr } = await alice.client.from('loss_events').delete().eq('id', l2id);
+const { data: gone } = await alice.client.from('loss_events').select('id').eq('id', l2id);
+check('admin deletes a wrong loss', !delErr && (gone ?? []).length === 0, delErr?.message);
+const { data: lossAudit } = await alice.client.from('audit_events').select('action').eq('tenant_id', tA).eq('target_type', 'loss_events');
+check('loss changes audited', ['insert', 'update', 'delete'].every((a) => (lossAudit ?? []).some((x) => x.action === a)), JSON.stringify(lossAudit?.map((x) => x.action)));
+
 const { data: veraRisk } = await vera.client.from('risk_runs').select('id').eq('tenant_id', tA);
 check('viewer reads risk register', (veraRisk ?? []).length >= 2);
 const { data: bobRisk } = await bob.client.from('risk_runs').select('id').eq('tenant_id', tA);

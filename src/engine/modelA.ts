@@ -46,6 +46,11 @@ export const ModelParamsSchema = z.object({
       /** Fewest matching public incidents before a match level is used. */
       minEvents: z.number().min(2),
     }).default({ credibilityK: 20, maxWeight: 0.5, minEvents: 5 }),
+    /** The organisation's own incident losses (loss_events). Sets stored before v1.3 get the working default. */
+    customer: z.object({
+      /** Weight of the prior range (value and public evidence) in incidents: 3 means three own incidents count as much. */
+      priorStrength: z.number().positive(),
+    }).default({ priorStrength: 3 }),
   }),
   /** Public exploitation evidence (src/engine/exploitIntel.ts). Sets stored before v1.1 get the working default. */
   exploitIntel: z.object({
@@ -57,7 +62,7 @@ export type ModelParams = z.infer<typeof ModelParamsSchema>;
 
 /** Working defaults. GRL 4, 13 values are from the design package; the rest are flagged for SME review. */
 export const DEFAULT_MODEL_PARAMS: ModelParams = {
-  version: 'params-1.2-working-default',
+  version: 'params-1.3-working-default',
   nFull: { tef: 50, vuln: 100, loss: 20 },
   dedupWindowMinutes: 15,
   tefWindowDays: 365,
@@ -78,10 +83,36 @@ export const DEFAULT_MODEL_PARAMS: ModelParams = {
     defaultValue: { critical: 1_000_000, high: 400_000, medium: 100_000, low: 25_000 },
     // Working defaults pending CIO/CISO review: public breaches skew large, so they never outweigh the organisation's own values.
     external: { credibilityK: 20, maxWeight: 0.5, minEvents: 5 },
+    // Working default pending review: own incident costs outweigh the starting range after a handful of incidents.
+    customer: { priorStrength: 3 },
   },
   // Working default pending CIO/CISO review: a CVE with a 10% or higher chance of exploitation in 30 days counts as likely exploited.
   exploitIntel: { epssThreshold: 0.1 },
 };
+
+export interface CustomerLoss { asset_class: string; primary: number; secondary: number }
+
+/**
+ * Normal-Inverse-Gamma update of a lognormal loss range with observed amounts (design 3.x, loss magnitude).
+ * The prior is the 90% range (value-based, blended with public evidence) worth `strength` observations; the result is the
+ * posterior predictive 90% range, so one incident moves the range without collapsing its width.
+ */
+export function updateLossRange(prior: { low: number; high: number }, amounts: number[], strength: number) {
+  const xs = amounts.filter((a) => a > 0).map(Math.log);
+  if (xs.length === 0) return prior;
+  const z = 1.6448536269514722;
+  const mu0 = (Math.log(prior.low) + Math.log(prior.high)) / 2;
+  const s0 = Math.max(1e-6, (Math.log(prior.high) - Math.log(prior.low)) / (2 * z));
+  const n = xs.length;
+  const mean = xs.reduce((a, b) => a + b, 0) / n;
+  const ss = xs.reduce((a, x) => a + (x - mean) ** 2, 0);
+  const k = strength + n;
+  const mu = (strength * mu0 + n * mean) / k;
+  const nu = strength + n;
+  const s2 = (strength * s0 * s0 + ss + (strength * n * (mean - mu0) ** 2) / k) / nu;
+  const sd = Math.sqrt(s2 * (1 + 1 / k));
+  return { low: Math.exp(mu - z * sd), high: Math.exp(mu + z * sd) };
+}
 
 export interface ExternalUse { n: number; level: MatchLevel; weight: number; low: number; high: number; sample: string[] }
 
@@ -106,6 +137,8 @@ export interface BucketPosterior {
   vuln: { a: number; b: number; mean: number; failed: number; observed: number; tierSource: TierSource };
   loss: {
     meanValue: number; valuesEstimated: number; primary: { low: number; high: number }; secondaryProbability: number; secondary: { low: number; high: number };
+    /** Present when the organisation's own incident losses updated the ranges (Normal-Inverse-Gamma, log space). */
+    customer?: { n: number; nSecondary: number; priorStrength: number; prior: { primary: { low: number; high: number }; secondary: { low: number; high: number }; secondaryProbability: number } };
     /** Present when public breach evidence was blended in: ranges are in the reporting currency. */
     external?: {
       primary: ExternalUse | null; secondary: ExternalUse | null;
@@ -149,6 +182,8 @@ export function computePosteriors(args: {
   observedSince?: Record<string, string>;
   /** Public breach-loss evidence; usdRate converts its USD amounts to the reporting currency. */
   external?: { lib: ExternalLossLibrary; profile: OrgProfile; usdRate: number };
+  /** The organisation's own incident losses, in the reporting currency. */
+  customerLosses?: CustomerLoss[];
 }): BucketPosterior[] {
   const { assets, findings, tefEvents, params } = args;
   const now = args.now ?? new Date();
@@ -241,12 +276,19 @@ export function computePosteriors(args: {
     const evidence = evidenceFor(r.cls);
     const extPrimary = use(evidence?.primary ?? null);
     const extSecondary = use(evidence?.secondary ?? null);
-    const pr = extPrimary ? blendRange(prValue, extPrimary, extPrimary.weight) : prValue;
-    const sr = extSecondary ? blendRange(srValue, extSecondary, extSecondary.weight) : srValue;
+    const prPrior = extPrimary ? blendRange(prValue, extPrimary, extPrimary.weight) : prValue;
+    const srPrior = extSecondary ? blendRange(srValue, extSecondary, extSecondary.weight) : srValue;
+    // The organisation's own incident losses for this asset class update the ranges (they outrank public evidence).
+    const own = (args.customerLosses ?? []).filter((l) => l.asset_class === r.cls);
+    const strength = params.loss.customer.priorStrength;
+    const pr = updateLossRange(prPrior, own.map((l) => l.primary), strength);
+    const ownSecondary = own.filter((l) => l.secondary > 0);
+    const sr = updateLossRange(srPrior, ownSecondary.map((l) => l.secondary), strength);
+    const spPost = own.length ? (sp * strength + ownSecondary.length) / (strength + own.length) : sp;
 
     const tefMean = (tefA / tefB) * r.assets.length;
     const vulnMean = vA / (vA + vB);
-    const ale = tefMean * vulnMean * (lnMean(pr.low, pr.high) + sp * lnMean(sr.low, sr.high));
+    const ale = tefMean * vulnMean * (lnMean(pr.low, pr.high) + spPost * lnMean(sr.low, sr.high));
     const rank = { global: 0, entity: 1, bucket: 2 } as const;
     const weakest = rank[tefSource] <= rank[vulnSource] ? tefSource : vulnSource;
 
@@ -255,7 +297,9 @@ export function computePosteriors(args: {
       tef: { alpha: tefA, beta: tefB, mean: tefA / tefB, events: r.events, tierSource: tefSource },
       vuln: { a: vA, b: vB, mean: vulnMean, failed: r.failed, observed: r.observed, tierSource: vulnSource },
       loss: {
-        meanValue, valuesEstimated: estimated, primary: pr, secondaryProbability: sp, secondary: sr,
+        meanValue, valuesEstimated: estimated, primary: pr, secondaryProbability: spPost, secondary: sr,
+        ...(own.length ? { customer: { n: own.length, nSecondary: ownSecondary.length, priorStrength: strength,
+          prior: { primary: prPrior, secondary: srPrior, secondaryProbability: sp } } } : {}),
         ...(extPrimary || extSecondary
           ? { external: { primary: extPrimary, secondary: extSecondary, valueBased: { primary: prValue, secondary: srValue } } } : {}),
       },

@@ -19,6 +19,7 @@ import { ScenarioWorkspace } from '@/components/crq/ScenarioWorkspace';
 import { OrganisationSettings, CurrencyApprovals } from '@/components/crq/OrganisationSettings';
 import { ModelParametersPanel, ParameterApprovals } from '@/components/crq/ModelParameters';
 import { OrganisationProfile } from '@/components/crq/OrganisationProfile';
+import { IncidentLosses } from '@/components/crq/IncidentLosses';
 import { TenantSwitcher } from '@/components/crq/TenantSwitcher';
 import { SampleDataNotice, EmptyState } from '@/components/crq/SampleDataNotice';
 import { useAssets, useEntities, useEvents, useSimulationRuns, formatMoney } from '@/hooks/useCrqData';
@@ -170,8 +171,9 @@ export default function Dashboard() {
             </div>
           </TabsContent>
 
-          <TabsContent value="risk">
+          <TabsContent value="risk" className="space-y-6">
             <RiskRegister />
+            <IncidentLosses />
           </TabsContent>
 
           <TabsContent value="threats">

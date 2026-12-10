@@ -1,6 +1,6 @@
 /**
  * Adapter output contract (design package section 3.6, Stage 1 templates): every connector and every manual import
- * produces one of these two record shapes. Shared by the API service and the web app.
+ * produces one of these record shapes. Shared by the API service and the web app.
  */
 import { z } from 'zod';
 
@@ -40,6 +40,24 @@ export const InventoryRecord = z.object({
   ...AssetHint,
   criticality: z.enum(['critical', 'high', 'medium', 'low']).optional().nullable(),
 });
+/**
+ * The organisation's own incident losses (ITSM security incidents, finance). Amounts follow the FAIR split: primary
+ * (response, replacement, productivity, fraud) and secondary (fines, legal, reputation). The asset is matched to an
+ * existing asset by reference; otherwise asset_class says which kind of asset was affected.
+ */
+export const LossRecord = z.object({
+  loss_id: ref,
+  title: z.string().max(300).optional().nullable(),
+  occurred_at: iso,
+  asset_ref: ref.optional().nullable(),
+  asset_class: z.enum(ASSET_CLASSES).optional().nullable(),
+  primary_amount: z.number().min(0).max(1e12),
+  secondary_amount: z.number().min(0).max(1e12).optional().nullable(),
+  currency: z.enum(['USD', 'EUR']),
+}).refine((r) => r.primary_amount + (r.secondary_amount ?? 0) > 0, 'a loss needs a positive amount')
+  .refine((r) => !!r.asset_ref || !!r.asset_class, 'give the affected asset (asset_ref) or its class (asset_class)');
+export type LossRecord = z.infer<typeof LossRecord>;
+
 export const IngestRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('vulnerability'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
     records: z.array(VulnerabilityRecord).max(5000), scanned_asset_refs: z.array(ref).max(20000).optional() }),
@@ -47,5 +65,7 @@ export const IngestRequest = z.discriminatedUnion('kind', [
     records: z.array(DetectionRecord).max(5000) }),
   z.object({ kind: z.literal('inventory'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
     records: z.array(InventoryRecord).max(5000) }),
+  z.object({ kind: z.literal('loss'), entity_id: z.string().uuid(), source_system: z.string().trim().min(2).max(100),
+    records: z.array(LossRecord).max(5000) }),
 ]);
 export type IngestRequest = z.infer<typeof IngestRequest>;

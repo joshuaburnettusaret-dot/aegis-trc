@@ -15,7 +15,9 @@ export type AdapterBatch =
   | { kind: 'vulnerability'; records: unknown[]; scanned_asset_refs?: string[]; snapshot?: boolean }
   | { kind: 'detection'; records: unknown[] }
   /** CMDB / asset inventory: class and business criticality from the system of record. */
-  | { kind: 'inventory'; records: unknown[] };
+  | { kind: 'inventory'; records: unknown[] }
+  /** The organisation's own incident losses (ITSM security incidents with cost fields). */
+  | { kind: 'loss'; records: unknown[] };
 
 export interface PullContext {
   config: Record<string, string>;

@@ -180,6 +180,7 @@ const tables: Record<string, Row[]> = {
   cost_estimate_runs: [],
   findings,
   risk_runs: [],
+  loss_events: [],
   model_parameters: [{ id: id('5', 1), tenant_id: null, version: DEFAULT_MODEL_PARAMS.version, params: DEFAULT_MODEL_PARAMS, status: 'working_default', notes: 'Design package working defaults; pending CIO/CISO review.', created_at: iso(30 * day) }],
 };
 
@@ -329,7 +330,10 @@ function previewRisk(trigger: 'ingest' | 'manual' | 'schedule', override?: Model
   // Illustrative USD/EUR rate for the offline preview only (the server uses the latest ECB rate).
   const usdRate = tenant.base_currency === 'USD' ? 1 : 1 / 1.08;
   const external = { lib: VCDB_LOSSES, profile: { industry: tenant.industry_naics, size: sizeGroup(tenant.employee_band) }, usdRate };
-  const buckets = computePosteriors({ assets: assetsM, findings: fs, tefEvents: tef, params: P, valueScale: 1, external });
+  const toReporting = (amount: number, cur: string) => (cur === tenant.base_currency ? amount : cur === 'USD' ? amount * usdRate : amount / usdRate);
+  const customerLosses = tables.loss_events.map((l) => ({ asset_class: l.asset_class, primary: toReporting(Number(l.primary_amount), l.currency),
+    secondary: toReporting(Number(l.secondary_amount), l.currency) }));
+  const buckets = computePosteriors({ assets: assetsM, findings: fs, tefEvents: tef, params: P, valueScale: 1, external, customerLosses });
   const seed = fixedSeed ?? newSeed();
   const sim = simulatePortfolio(buckets, 20000, seed)!;
   const risks = assetRisks(buckets, assetsM, fs, P, 1);
@@ -395,6 +399,24 @@ function previewParams(path: string, body: Row) {
 function previewIngest(body: unknown) {
   const parsed = IngestRequest.parse(body);
   if (parsed.kind === 'inventory') throw new Error('Preview: inventory imports need the deployed server');
+  if (parsed.kind === 'loss') {
+    let n = 0;
+    for (const r of parsed.records) {
+      const a = r.asset_ref ? tables.assets.find((x) => x.external_ref === r.asset_ref) : undefined;
+      const cls = a?.asset_class ?? r.asset_class;
+      if (!cls) continue;
+      const row = { tenant_id: TENANT, entity_id: parsed.entity_id, asset_id: a?.id ?? null, asset_class: cls, source_system: parsed.source_system,
+        loss_ref: r.loss_id, title: r.title ?? null, occurred_at: r.occurred_at.slice(0, 10), primary_amount: r.primary_amount,
+        secondary_amount: r.secondary_amount ?? 0, currency: r.currency, is_demo: true, created_at: new Date().toISOString() };
+      const i = tables.loss_events.findIndex((x) => x.source_system === row.source_system && x.loss_ref === row.loss_ref);
+      if (i >= 0) Object.assign(tables.loss_events[i], row); else tables.loss_events.push({ id: crypto.randomUUID(), ...row });
+      n++;
+    }
+    logAudit('ingest', 'loss_batch', parsed.entity_id, { losses: n });
+    const run = previewRisk('ingest');
+    return { kind: 'loss', records: parsed.records.length, losses: n, events: 0, duplicates: 0, assets_created: 0,
+      risk: { p50: run.p50, p90: run.p90, mean: run.mean, currency: run.currency } };
+  }
   const req = parsed;
   let created = 0; let events = 0; let duplicates = 0;
   for (const r of req.records) {

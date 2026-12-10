@@ -20,8 +20,10 @@ const chunks = <T>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.length
 export const hostKeyOf = (name: string) => { const n = name.trim(); return /^\d{1,3}(\.\d{1,3}){3}$/.test(n) ? n : n.split('.')[0].toLowerCase(); };
 const quote = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
-/** Resolves asset refs to assets, creating unknown ones (GRL 5, 7: default class, UNMANAGED, low confidence). */
-async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, hints: Array<z.infer<z.ZodObject<typeof AssetHint>>>, isDemo: boolean, sourceSystem: string) {
+type Hint = Pick<z.infer<z.ZodObject<typeof AssetHint>>, 'asset_ref' | 'asset_name'>;
+
+/** Matches refs to existing assets: exact reference, a known alias, or a unique short-host-name match (recorded as an alias). */
+async function matchAssets(db: Postgrest, tenantId: string, entityId: string, hints: Hint[], sourceSystem: string) {
   const existing = new Map<string, AssetRow>();
   const refs = [...new Set(hints.map((h) => h.asset_ref))];
   for (const part of chunks(refs)) {
@@ -55,7 +57,14 @@ async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, 
     if (match?.length === 1) { existing.set(r, match[0]); aliases.push({ tenant_id: tenantId, entity_id: entityId, asset_id: match[0].id, external_ref: r, source_system: sourceSystem }); }
   }
   if (aliases.length) await db.request('/asset_aliases?on_conflict=entity_id,external_ref', { method: 'POST', prefer: 'resolution=ignore-duplicates,return=minimal', body: aliases });
-  missing = refs.filter((r) => !existing.has(r));
+  return existing;
+}
+
+/** Resolves asset refs to assets, creating unknown ones (GRL 5, 7: default class, UNMANAGED, low confidence). */
+async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, hints: Array<z.infer<z.ZodObject<typeof AssetHint>>>, isDemo: boolean, sourceSystem: string) {
+  const existing = await matchAssets(db, tenantId, entityId, hints, sourceSystem);
+  const refs = [...new Set(hints.map((h) => h.asset_ref))];
+  const missing = refs.filter((r) => !existing.has(r));
   let created = 0;
   for (const part of chunks(missing)) {
     const body = part.map((r) => {
@@ -77,6 +86,7 @@ async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, 
 }
 
 export async function ingest(db: Postgrest, tenantId: string, req: IngestRequest, userId: string | null, isDemo: boolean, connectorId?: string) {
+  if (req.kind === 'loss') return ingestLosses(db, tenantId, req, userId, isDemo, connectorId);
   const now = new Date().toISOString();
   const { byRef, created } = await resolveAssets(db, tenantId, req.entity_id, req.records, isDemo, req.source_system);
   let events = 0;
@@ -207,5 +217,55 @@ export async function ingest(db: Postgrest, tenantId: string, req: IngestRequest
     assets_created: created, monitoring_only: monitoring, unrecognised_severity: unrecognised, resolved, crosswalk_version: CROSSWALK_VERSION };
   await db.request('/audit_events', { method: 'POST', prefer: 'return=minimal', body: {
     tenant_id: tenantId, actor_id: userId, action: 'ingest', target_type: 'telemetry_batch', target_id: req.entity_id, details: { ...summary, connector_id: connectorId ?? null } } });
+  return summary;
+}
+
+/**
+ * Incident losses: upserted by (source, reference) so a cost that grows as the incident is worked is updated in place.
+ * The asset is matched to an existing one (never created from a loss); otherwise the record's asset class is used.
+ */
+async function ingestLosses(db: Postgrest, tenantId: string, req: Extract<IngestRequest, { kind: 'loss' }>, userId: string | null,
+  isDemo: boolean, connectorId?: string) {
+  const hints = req.records.filter((r) => !!r.asset_ref).map((r) => ({ asset_ref: r.asset_ref! }));
+  const byRef = await matchAssets(db, tenantId, req.entity_id, hints, req.source_system);
+  let unmatched = 0;
+  const rows = [];
+  for (const r of req.records) {
+    const a = r.asset_ref ? byRef.get(r.asset_ref) : undefined;
+    const cls = a?.asset_class ?? r.asset_class;
+    if (r.asset_ref && !a) unmatched++;
+    if (!cls) continue;
+    rows.push({
+      tenant_id: tenantId, entity_id: req.entity_id, asset_id: a?.id ?? null, asset_class: cls, source_system: req.source_system,
+      loss_ref: r.loss_id, title: r.title ?? null, occurred_at: r.occurred_at.slice(0, 10), primary_amount: r.primary_amount,
+      secondary_amount: r.secondary_amount ?? 0, currency: r.currency, is_demo: isDemo, created_by: userId, updated_at: new Date().toISOString(),
+    });
+  }
+  // Write only new or changed losses, so an unchanged ITSM export does not trigger a recalculation every sync.
+  const changed: typeof rows = [];
+  for (const part of chunks(rows)) {
+    const list = part.map((r) => `"${r.loss_ref.replace(/["\\]/g, '')}"`).join(',');
+    const existing = await db.request<Array<{ loss_ref: string; asset_id: string | null; asset_class: string; occurred_at: string;
+      primary_amount: string; secondary_amount: string; currency: string; title: string | null }>>(
+      `/loss_events?tenant_id=eq.${tenantId}&source_system=eq.${encodeURIComponent(req.source_system)}&loss_ref=in.(${encodeURIComponent(list)})`
+      + '&select=loss_ref,asset_id,asset_class,occurred_at,primary_amount,secondary_amount,currency,title');
+    const old = new Map(existing.map((e) => [e.loss_ref, e]));
+    for (const r of part) {
+      const e = old.get(r.loss_ref);
+      if (e && e.asset_id === r.asset_id && e.asset_class === r.asset_class && e.occurred_at === r.occurred_at && e.currency === r.currency
+        && Number(e.primary_amount) === r.primary_amount && Number(e.secondary_amount) === r.secondary_amount && e.title === r.title) continue;
+      changed.push(r);
+    }
+  }
+  for (const part of chunks(changed)) {
+    await db.request('/loss_events?on_conflict=tenant_id,source_system,loss_ref', {
+      method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal', body: part });
+  }
+  const summary = { kind: req.kind, source_system: req.source_system, records: req.records.length, losses: changed.length,
+    unmatched_assets: unmatched, skipped: req.records.length - rows.length, events: 0, duplicates: 0, assets_created: 0, monitoring_only: 0, unrecognised_severity: 0, resolved: 0,
+    crosswalk_version: CROSSWALK_VERSION };
+  await db.request('/audit_events', { method: 'POST', prefer: 'return=minimal', body: {
+    tenant_id: tenantId, actor_id: userId, action: 'ingest', target_type: 'loss_batch', target_id: req.entity_id,
+    details: { ...summary, connector_id: connectorId ?? null } } });
   return summary;
 }

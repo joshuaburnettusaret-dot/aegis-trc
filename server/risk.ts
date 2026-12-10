@@ -121,7 +121,20 @@ export async function computeRisk(
   // Public breach-loss evidence (VCDB, 2025 USD) needs a USD rate into the reporting currency; without one it is left out.
   const usd = await latestRate(db, 'USD', reporting);
   const external = usd ? { lib: VCDB_LOSSES, profile: { industry: tenant.industry_naics, size: sizeGroup(tenant.employee_band) }, usdRate: usd.rate } : undefined;
-  const buckets = computePosteriors({ assets, findings, tefEvents, params, valueScale: 1, observedSince, external });
+  // The organisation's own incident losses (ITSM / finance), converted to the reporting currency.
+  const lossRows = await all<{ asset_class: string; primary_amount: string; secondary_amount: string; currency: Currency }>(
+    db, `/loss_events?tenant_id=eq.${tenantId}&select=asset_class,primary_amount,secondary_amount,currency&order=id`);
+  const customerLosses = [];
+  for (const l of lossRows) {
+    if (!rates.has(l.currency)) {
+      const q = await latestRate(db, l.currency, reporting);
+      if (!q) throw new RiskError(503, `no ${l.currency}/${reporting} exchange rate available yet`);
+      rates.set(l.currency, q.rate);
+    }
+    const rate = rates.get(l.currency)!;
+    customerLosses.push({ asset_class: l.asset_class, primary: Number(l.primary_amount) * rate, secondary: Number(l.secondary_amount) * rate });
+  }
+  const buckets = computePosteriors({ assets, findings, tefEvents, params, valueScale: 1, observedSince, external, customerLosses });
   const seed = fixedSeed ?? newSeed();
   const sim = simulatePortfolio(buckets, 20000, seed);
   if (!sim) return null;
@@ -158,6 +171,7 @@ export async function computeRisk(
       failedFindings: open.filter((f) => f.control_outcome === 'failed').length,
       exploitIntel: { ...(await intelProvenance(db)), epssThreshold: params.exploitIntel.epssThreshold,
         kevFindings: open.filter((f) => f.kev).length, epssFindings: open.filter((f) => f.exploit_basis === 'epss').length },
+      customerLoss: { incidents: lossRows.length, bucketsUsing: buckets.filter((b) => b.loss.customer).length },
       externalLoss: {
         source: VCDB_LOSSES.source, license: VCDB_LOSSES.license, attribution: VCDB_LOSSES.attribution, sourceDate: VCDB_LOSSES.source_date,
         priceYear: VCDB_LOSSES.price_year, used: !!external && params.loss.external.maxWeight > 0, usdRate: usd?.rate ?? null,
