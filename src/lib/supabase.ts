@@ -1,4 +1,8 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { previewClient } from './previewClient';
+
+/** True in the view-only preview build: demo data in the browser, no backend. */
+export const IS_PREVIEW = import.meta.env.VITE_PREVIEW === 'true';
 
 declare global {
   interface Window {
@@ -29,6 +33,7 @@ function resolveConfig() {
 let client: SupabaseClient | null = null;
 
 export function getSupabase(): SupabaseClient {
+  if (IS_PREVIEW) return previewClient as unknown as SupabaseClient;
   if (!client) {
     const { url, anonKey } = resolveConfig();
     client = createClient(url, anonKey, {

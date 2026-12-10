@@ -27,7 +27,8 @@
     "security:scan": "gitleaks detect --source . --verbose",
     "security:scan:ci": "gitleaks detect --source . --format json --report-path gitleaks-report.json",
     "approve-builds": "echo 'Build scripts approved for security scanning and key rotation'",
-    "typecheck": "tsc --noEmit -p tsconfig.app.json"
+    "typecheck": "tsc --noEmit -p tsconfig.app.json",
+    "build:preview": "bash scripts/build-preview.sh"
   },
   "dependencies": {
     "@eslint/js": "^9.39.1",

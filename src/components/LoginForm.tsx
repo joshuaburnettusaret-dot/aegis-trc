@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from './AuthProvider';
 import { toast } from 'sonner';
+import { IS_PREVIEW } from '@/lib/supabase';
 
 export function LoginForm() {
   const [email, setEmail] = useState('');
@@ -88,6 +89,9 @@ export function LoginForm() {
             </Button>
           </form>
 
+          {IS_PREVIEW && (
+            <p className="mt-3 text-center text-xs text-amber-300">Preview: enter any email and password to view the demo.</p>
+          )}
           <div className="mt-4 flex items-center justify-between text-sm">
             <button
               type="button"
@@ -96,9 +100,11 @@ export function LoginForm() {
             >
               {mode === 'signin' ? 'Forgot password?' : 'Back to sign in'}
             </button>
-            <button type="button" className="text-slate-400 hover:text-white" onClick={() => navigate('/trust')}>
-              Trust & Compliance
-            </button>
+            {!IS_PREVIEW && (
+              <button type="button" className="text-slate-400 hover:text-white" onClick={() => navigate('/trust')}>
+                Trust & Compliance
+              </button>
+            )}
           </div>
         </CardContent>
       </Card>
