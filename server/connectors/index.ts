@@ -8,8 +8,12 @@ import type { Adapter } from './types';
 
 import { microsoftDefender } from './microsoftDefender';
 import { microsoftSentinel } from './microsoftSentinel';
+import { crowdstrike } from './crowdstrike';
+import { sentinelOne } from './sentinelone';
+import { cortexXdr } from './cortexXdr';
+import { trendVisionOne } from './trendVisionOne';
 
-export const ADAPTERS: Adapter[] = [microsoftSentinel, microsoftDefender];
+export const ADAPTERS: Adapter[] = [microsoftSentinel, microsoftDefender, crowdstrike, sentinelOne, cortexXdr, trendVisionOne];
 export const adapterFor = (kind: string) => ADAPTERS.find((a) => a.kind === kind);
 
 export function describeAdapters() {

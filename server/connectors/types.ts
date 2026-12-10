@@ -4,7 +4,11 @@
  */
 import type { z } from 'zod';
 
-export interface FieldSpec { name: string; label: string; secret?: boolean; placeholder?: string; help?: string; optional?: boolean }
+export interface FieldSpec {
+  name: string; label: string; secret?: boolean; placeholder?: string; help?: string; optional?: boolean;
+  /** Renders a picker instead of a text box. */
+  options?: Array<{ value: string; label: string }>;
+}
 
 export type AdapterBatch =
   /** snapshot: a full export; open findings from this source not seen in it are resolved after the sync. */

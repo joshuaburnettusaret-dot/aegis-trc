@@ -21,7 +21,7 @@ const field = 'bg-slate-800 border-slate-600 text-white';
 
 interface ConnectorKind {
   kind: string; vendor: string; product: string; reads: string[]; permissions: string[];
-  fields: Array<{ name: string; label: string; secret?: boolean; placeholder?: string; help?: string; optional?: boolean }>;
+  fields: Array<{ name: string; label: string; secret?: boolean; placeholder?: string; help?: string; optional?: boolean; options?: Array<{ value: string; label: string }> }>;
 }
 interface Connector {
   id: string; entity_id: string; kind: string; display_name: string; enabled: boolean;
@@ -156,8 +156,15 @@ function AddConnectorDialog({ kinds }: { kinds: ConnectorKind[] }) {
               {k.fields.map((f) => (
                 <div key={f.name} className="space-y-1">
                   <Label>{f.label}{f.optional ? ' (optional)' : ''}</Label>
-                  <Input className={field} type={f.secret ? 'password' : 'text'} autoComplete="off" placeholder={f.placeholder}
-                    value={values[f.name] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))} />
+                  {f.options ? (
+                    <Select value={values[f.name] || undefined} onValueChange={(val) => setValues((v) => ({ ...v, [f.name]: val }))}>
+                      <SelectTrigger className={field}><SelectValue placeholder="Choose" /></SelectTrigger>
+                      <SelectContent>{f.options.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
+                    </Select>
+                  ) : (
+                    <Input className={field} type={f.secret ? 'password' : 'text'} autoComplete="off" placeholder={f.placeholder}
+                      value={values[f.name] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))} />
+                  )}
                   {f.help && <p className="text-xs text-slate-500">{f.help}</p>}
                 </div>
               ))}

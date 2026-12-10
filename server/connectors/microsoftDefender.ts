@@ -12,6 +12,7 @@
  */
 import { z } from 'zod';
 import type { Adapter, AdapterBatch, PullContext } from './types';
+import { vendorUrl } from './http';
 
 const MDE_SCOPE = 'https://api.securitycenter.microsoft.com/.default';
 const GRAPH_SCOPE = 'https://graph.microsoft.com/.default';
@@ -21,7 +22,7 @@ const DAY = 86_400_000;
 
 const configSchema = z.object({
   tenant_id: z.string().trim().regex(/^[0-9a-f-]{36}$/i, 'Directory (tenant) ID'),
-  api_base: z.string().trim().url().optional().or(z.literal('')),
+  api_base: z.string().trim().refine((u) => vendorUrl(u, ['security.microsoft.com', 'securitycenter.microsoft.com']), 'a Microsoft Defender API URL').optional().or(z.literal('')),
   alert_days: z.string().regex(/^\d{1,3}$/).optional().or(z.literal('')),
 });
 const secretSchema = z.object({ client_id: z.string().trim().min(8), client_secret: z.string().min(8) });
