@@ -14,6 +14,7 @@ import { buildCostRunRecord, COST_ENGINE_VERSION, CostLineRow, EstimateItemsSche
 import { z } from 'zod';
 import { ingest, IngestRequest } from './ingest';
 import { ensureDefaultParams, recomputeRisk, RiskError } from './risk';
+import { ConnectorError, createConnector, describeAdapters, syncConnector, syncDue } from './connectors';
 
 const env = (name: string) => {
   const v = process.env[name];
@@ -21,6 +22,8 @@ const env = (name: string) => {
   return v;
 };
 const JWT_SECRET = env('JWT_SECRET');
+/** Encrypts connector credentials at rest; connectors are unavailable without it. */
+const CONNECTOR_KEY = process.env.CONNECTOR_KEY ?? '';
 const db = new Postgrest(process.env.POSTGREST_URL ?? 'http://rest:3000', env('SERVICE_ROLE_KEY'));
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 
@@ -111,7 +114,7 @@ async function membership(user: VerifiedUser, tenantId: string): Promise<Members
 const canAnalyse = (m?: Membership) => !!m && ['owner', 'admin', 'analyst'].includes(m.role);
 
 function fail(res: Response, e: unknown, what: string) {
-  if (e instanceof RiskError) return res.status(e.status).json({ error: e.message });
+  if (e instanceof RiskError || e instanceof ConnectorError) return res.status(e.status).json({ error: e.message });
   if (e instanceof PostgrestError) {
     log(`postgrest ${e.status}: ${e.message}`);
     return res.status(e.status === 401 ? 401 : 502).json({ error: 'database request failed' });
@@ -158,6 +161,50 @@ app.post('/api/v1/risk-runs', requireUser, async (req: AuthedRequest, res: Respo
     if (!run) return res.status(422).json({ error: 'no assets yet: connect a data source or add assets first' });
     res.status(201).json(run);
   } catch (e) { fail(res, e, 'risk run'); }
+});
+
+// ---- Read-only connectors to customer security tools --------------------------------------
+const needKey = (res: Response) => {
+  if (/^[0-9a-f]{64}$/i.test(CONNECTOR_KEY)) return false;
+  res.status(503).json({ error: 'connectors are not configured on this server (CONNECTOR_KEY missing)' });
+  return true;
+};
+
+app.get('/api/v1/connector-kinds', requireUser, (_req, res) => res.json(describeAdapters()));
+
+app.post('/api/v1/connectors', requireUser, async (req: AuthedRequest, res: Response) => {
+  if (needKey(res)) return;
+  const user = req.user!;
+  const body = z.object({
+    entity_id: z.string().uuid(), kind: z.string().min(1).max(60), display_name: z.string().trim().min(2).max(120),
+    config: z.record(z.string()), secret: z.record(z.string()),
+  }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: 'invalid request' });
+  try {
+    const ents = await db.request<Array<{ tenant_id: string }>>(`/entities?id=eq.${body.data.entity_id}&select=tenant_id`, { token: user.token });
+    if (!ents[0]) return res.status(404).json({ error: 'entity not found' });
+    const m = await membership(user, ents[0].tenant_id);
+    if (!m || !['owner', 'admin'].includes(m.role)) return res.status(403).json({ error: 'admin role required to add connectors' });
+    const row = await createConnector(db, CONNECTOR_KEY, {
+      tenantId: ents[0].tenant_id, entityId: body.data.entity_id, kind: body.data.kind, displayName: body.data.display_name,
+      config: body.data.config, secret: body.data.secret, userId: user.id, log,
+    });
+    log(`connector ${row.id} created kind=${row.kind} tenant=${row.tenant_id}`);
+    res.status(201).json(row);
+  } catch (e) { fail(res, e, 'connector'); }
+});
+
+app.post('/api/v1/connectors/:id/sync', requireUser, async (req: AuthedRequest, res: Response) => {
+  if (needKey(res)) return;
+  const user = req.user!;
+  if (!z.string().uuid().safeParse(req.params.id).success) return res.status(400).json({ error: 'invalid connector id' });
+  if (rateLimited(user.id)) return res.status(429).json({ error: 'too many requests; try again in a few minutes' });
+  try {
+    const rows = await db.request<Array<{ tenant_id: string }>>(`/connectors?id=eq.${req.params.id}&select=tenant_id`, { token: user.token });
+    if (!rows[0]) return res.status(404).json({ error: 'connector not found' });
+    if (!canAnalyse(await membership(user, rows[0].tenant_id))) return res.status(403).json({ error: 'analyst role required to sync' });
+    res.json(await syncConnector(db, CONNECTOR_KEY, req.params.id, user.id, log));
+  } catch (e) { fail(res, e, 'sync'); }
 });
 
 const CostRunRequestSchema = z.object({
@@ -247,3 +294,10 @@ async function scheduledRisk() {
   } catch (e) { log(`scheduled risk: ${(e as Error).message}`); }
 }
 setInterval(() => void scheduledRisk(), 6 * 60 * 60 * 1000).unref();
+
+// Connector syncs: every 15 minutes for each enabled connector.
+if (/^[0-9a-f]{64}$/i.test(CONNECTOR_KEY)) {
+  setInterval(() => void syncDue(db, CONNECTOR_KEY, 15, log).catch((e) => log(`connectors: ${(e as Error).message}`)), 5 * 60 * 1000).unref();
+} else {
+  log('connectors disabled: CONNECTOR_KEY not set');
+}

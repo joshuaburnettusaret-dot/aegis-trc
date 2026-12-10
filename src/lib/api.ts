@@ -22,3 +22,15 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
   if (!res.ok) throw new ApiError(res.status, json.error ?? `Request failed (${res.status})`, json.details);
   return json as T;
 }
+
+/** GET from the AEGIS-TRC API service. The offline preview has no live connectors, so it returns empty lists. */
+export async function apiGet<T>(path: string): Promise<T> {
+  if (IS_PREVIEW) return [] as unknown as T;
+  const { data } = await getSupabase().auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new ApiError(401, 'Please sign in again');
+  const res = await fetch(`/api${path}`, { headers: { authorization: `Bearer ${token}` } });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, json.error ?? `Request failed (${res.status})`, json.details);
+  return json as T;
+}

@@ -270,6 +270,18 @@ const { data: bobRisk } = await bob.client.from('risk_runs').select('id').eq('te
 check("bob cannot read alice's risk register", (bobRisk ?? []).length === 0);
 const { error: secretRead } = await alice.client.from('connector_secrets').select('*');
 check('connector secrets are not readable by users', !!secretRead);
+const kinds = await api('/v1/connector-kinds', vera.token);
+check('connector types listed', kinds.status === 200 && ['microsoft-sentinel', 'microsoft-defender'].every((k) => kinds.json?.some((x) => x.kind === k)),
+  `${kinds.status} ${JSON.stringify(kinds.json?.map?.((x) => x.kind))}`);
+const connBody = { entity_id: ent?.id, kind: 'microsoft-sentinel', display_name: 'Stack Sentinel', config: {}, secret: {} };
+const anaConn = await api('/v1/connectors', ana.token, connBody);
+check('analyst cannot add connectors', anaConn.status === 403, String(anaConn.status));
+const badKind = await api('/v1/connectors', alice.token, { ...connBody, kind: 'nope' });
+check('unknown connector type rejected', badKind.status === 400, `${badKind.status} ${badKind.json?.error}`);
+const incomplete = await api('/v1/connectors', alice.token, connBody);
+check('incomplete connection details rejected', incomplete.status === 400, `${incomplete.status} ${incomplete.json?.error}`);
+const { error: directConn } = await alice.client.from('connectors').insert({ tenant_id: tA, entity_id: ent?.id, kind: 'microsoft-sentinel', display_name: 'x' });
+check('users cannot create connectors directly', !!directConn);
 await admin.from('fx_rates').delete().eq('rate_date', '2000-01-01').like('source', 'stack-test fixture%');
 
 // Anonymous

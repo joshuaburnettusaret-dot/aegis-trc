@@ -18,3 +18,4 @@ echo "POSTGRES_PASSWORD=$POSTGRES_PASSWORD"
 echo "JWT_SECRET=$JWT_SECRET"
 echo "ANON_KEY=$(sign "{\"role\":\"anon\",\"iss\":\"aegis-trc\",\"iat\":$IAT,\"exp\":$EXP}" "$JWT_SECRET")"
 echo "SERVICE_ROLE_KEY=$(sign "{\"role\":\"service_role\",\"iss\":\"aegis-trc\",\"iat\":$IAT,\"exp\":$EXP}" "$JWT_SECRET")"
+echo "CONNECTOR_KEY=$(openssl rand -hex 32)"   # encrypts read-only connector credentials at rest

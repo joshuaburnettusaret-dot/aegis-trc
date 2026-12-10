@@ -12,6 +12,7 @@ import { EventsView, EventsTable } from '@/components/crq/EventsView';
 import { MembersPanel } from '@/components/crq/MembersPanel';
 import { AuditLogView } from '@/components/crq/AuditLogView';
 import { RiskRegister } from '@/components/crq/RiskRegister';
+import { ConnectorsPanel } from '@/components/crq/ConnectorsPanel';
 import { useLatestRiskRun } from '@/hooks/useRiskRegister';
 import { CostingWorkspace } from '@/components/crq/CostingWorkspace';
 import { ScenarioWorkspace } from '@/components/crq/ScenarioWorkspace';
@@ -217,6 +218,7 @@ export default function Dashboard() {
           </TabsContent>
 
           <TabsContent value="integrations" className="space-y-6">
+            <ConnectorsPanel />
             <SampleDataNotice what="The integration marketplace" />
             <IntegrationMarketplace />
           </TabsContent>

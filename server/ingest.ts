@@ -48,7 +48,7 @@ async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, 
   return { byRef: existing, created };
 }
 
-export async function ingest(db: Postgrest, tenantId: string, req: IngestRequest, userId: string, isDemo: boolean) {
+export async function ingest(db: Postgrest, tenantId: string, req: IngestRequest, userId: string | null, isDemo: boolean, connectorId?: string) {
   const now = new Date().toISOString();
   const { byRef, created } = await resolveAssets(db, tenantId, req.entity_id, req.records, isDemo);
   let events = 0;
@@ -150,6 +150,6 @@ export async function ingest(db: Postgrest, tenantId: string, req: IngestRequest
   const summary = { kind: req.kind, source_system: req.source_system, records: req.records.length, events, duplicates,
     assets_created: created, monitoring_only: monitoring, unrecognised_severity: unrecognised, resolved, crosswalk_version: CROSSWALK_VERSION };
   await db.request('/audit_events', { method: 'POST', prefer: 'return=minimal', body: {
-    tenant_id: tenantId, actor_id: userId, action: 'ingest', target_type: 'telemetry_batch', target_id: req.entity_id, details: summary } });
+    tenant_id: tenantId, actor_id: userId, action: 'ingest', target_type: 'telemetry_batch', target_id: req.entity_id, details: { ...summary, connector_id: connectorId ?? null } } });
   return summary;
 }
