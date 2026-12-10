@@ -253,6 +253,16 @@ const det = await api('/v1/ingest', ana.token, { kind: 'detection', entity_id: e
 ] });
 check('detections dedup and route low severity to monitoring', det.json?.events === 2 && det.json?.duplicates === 1 && det.json?.monitoring_only === 1,
   JSON.stringify(det.json)?.slice(0, 200));
+const crossTool = await api('/v1/ingest', ana.token, { kind: 'vulnerability', entity_id: ent?.id, source_system: 'Stack EDR 2', records: [
+  { finding_id: 'X-1', asset_ref: 'edr-device-42', asset_name: 'Legacy server.corp.local', cve: 'CVE-2021-44228', cvss: 10, exploit_available: true, observed_at: now },
+] });
+check('same host from a second tool lands on the existing asset', crossTool.json?.assets_created === 0 && crossTool.json?.events === 1, JSON.stringify(crossTool.json)?.slice(0, 200));
+const { data: alias } = await vera.client.from('asset_aliases').select('external_ref,matched_on').eq('tenant_id', tA);
+check('cross-tool match recorded and visible to members', (alias ?? []).some((x) => x.external_ref === 'edr-device-42' && x.matched_on === 'host_name'));
+const { data: bobAlias } = await bob.client.from('asset_aliases').select('id').eq('tenant_id', tA);
+check("bob cannot read alice's asset aliases", (bobAlias ?? []).length === 0);
+const { error: aliasWrite } = await ana.client.from('asset_aliases').insert({ tenant_id: tA, entity_id: ent?.id, asset_id: asset?.id, external_ref: 'x', source_system: 'x' });
+check('users cannot create aliases directly', !!aliasWrite);
 const { data: fnd } = await vera.client.from('findings').select('cve,canonical_tier,control_outcome').eq('tenant_id', tA);
 check('findings mapped by crosswalk', (fnd ?? []).some((f) => f.cve === 'CVE-2024-6387' && f.canonical_tier === 'High' && f.control_outcome === 'failed'));
 const { data: bobFnd } = await bob.client.from('findings').select('id').eq('tenant_id', tA);

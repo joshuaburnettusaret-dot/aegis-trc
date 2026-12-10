@@ -19,7 +19,7 @@ const chunks = <T>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.length
 const quote = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
 /** Resolves asset refs to assets, creating unknown ones (GRL 5, 7: default class, UNMANAGED, low confidence). */
-async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, hints: Array<z.infer<z.ZodObject<typeof AssetHint>>>, isDemo: boolean) {
+async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, hints: Array<z.infer<z.ZodObject<typeof AssetHint>>>, isDemo: boolean, sourceSystem: string) {
   const existing = new Map<string, AssetRow>();
   const refs = [...new Set(hints.map((h) => h.asset_ref))];
   for (const part of chunks(refs)) {
@@ -27,7 +27,33 @@ async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, 
       `/assets?entity_id=eq.${entityId}&external_ref=in.(${part.map(quote).map(encodeURIComponent).join(',')})&select=id,external_ref,asset_class,primary_control`);
     for (const r of rows) existing.set(r.external_ref!, r);
   }
-  const missing = refs.filter((r) => !existing.has(r));
+  // Known aliases: references another tool used for an asset already on the platform.
+  let missing = refs.filter((r) => !existing.has(r));
+  for (const part of chunks(missing)) {
+    const rows = await db.request<Array<{ external_ref: string; asset: AssetRow | null }>>(
+      `/asset_aliases?entity_id=eq.${entityId}&external_ref=in.(${part.map(quote).map(encodeURIComponent).join(',')})&select=external_ref,asset:assets(id,external_ref,asset_class,primary_control)`);
+    for (const r of rows) if (r.asset) existing.set(r.external_ref, r.asset);
+  }
+  // New reference: match an existing asset of this entity by short host name, only when exactly one asset matches.
+  missing = refs.filter((r) => !existing.has(r));
+  const keyOf = (r: string) => {
+    const h = hints.find((x) => x.asset_ref === r)!;
+    return (h.asset_name ?? r.replace(/^(host|dns):/, '')).trim().split('.')[0].toLowerCase();
+  };
+  const wanted = [...new Set(missing.map(keyOf).filter((k) => k.length >= 2))];
+  const byKey = new Map<string, AssetRow[]>();
+  for (const part of chunks(wanted)) {
+    const rows = await db.request<Array<AssetRow & { host_key: string }>>(
+      `/assets?entity_id=eq.${entityId}&host_key=in.(${part.map(quote).map(encodeURIComponent).join(',')})&select=id,external_ref,asset_class,primary_control,host_key`);
+    for (const r of rows) byKey.set(r.host_key, [...(byKey.get(r.host_key) ?? []), r]);
+  }
+  const aliases = [];
+  for (const r of missing) {
+    const match = byKey.get(keyOf(r));
+    if (match?.length === 1) { existing.set(r, match[0]); aliases.push({ tenant_id: tenantId, entity_id: entityId, asset_id: match[0].id, external_ref: r, source_system: sourceSystem }); }
+  }
+  if (aliases.length) await db.request('/asset_aliases?on_conflict=entity_id,external_ref', { method: 'POST', prefer: 'resolution=ignore-duplicates,return=minimal', body: aliases });
+  missing = refs.filter((r) => !existing.has(r));
   let created = 0;
   for (const part of chunks(missing)) {
     const body = part.map((r) => {
@@ -50,7 +76,7 @@ async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, 
 
 export async function ingest(db: Postgrest, tenantId: string, req: IngestRequest, userId: string | null, isDemo: boolean, connectorId?: string) {
   const now = new Date().toISOString();
-  const { byRef, created } = await resolveAssets(db, tenantId, req.entity_id, req.records, isDemo);
+  const { byRef, created } = await resolveAssets(db, tenantId, req.entity_id, req.records, isDemo, req.source_system);
   let events = 0;
   let duplicates = 0;
   let monitoring = 0;
