@@ -1,7 +1,7 @@
 /**
  * Identity and email security - read-only adapters. These tools report threats against people and accounts rather than
- * hosts, so each connection feeds one platform asset that stands for the service under attack (working default, for
- * CIO/CISO review): the identity provider (class IDENTITY_INFRA) or the email service (class EXT_NET).
+ * hosts, so each connection feeds one platform asset that stands for the service under attack (confirmed by Josh
+ * 2026-12-10): the identity provider (class IDENTITY_INFRA) or the email service (class EXT_NET).
  *
  * Microsoft Entra ID Protection: GET https://graph.microsoft.com/v1.0/identityProtection/riskDetections?$filter=detectedDateTime ge ...
  *   Application permission IdentityRiskEvent.Read.All only. Dismissed / confirmed-safe detections are skipped.
