@@ -1,36 +1,35 @@
 # AEGIS-TRC
 
-Cyber risk quantification (CRQ) platform: FAIR-aligned Monte Carlo loss estimates (P10/P50/P90, $/€), local cost modeling, vendor telemetry ingestion and an auditable model chain.
+Cyber risk quantification (CRQ) for security and finance teams. Read-only connectors pull findings and detections from a customer's security tools. Model A turns them into a risk register valued in USD or EUR through FAIR-aligned Monte Carlo runs (P10/P50/P90). Public exploit evidence (CISA KEV, FIRST EPSS), public breach losses (VERIS Community Database) and the customer's own incident costs inform the estimates.
 
-## Status
+Deploying: see [deploy/README.md](deploy/README.md). Everything runs as one self-hosted Docker Compose stack.
 
-This repository is the consolidated baseline (v2.2.0) of the MGX-generated prototype:
+## Layout
 
-- v2.1 (v2.0 + v2.0.6 server/admin/DLQ/Trust page + v2.1 Docker) merged with the Feb 2026 "v2.2 (2)" test, type and dependency fixes.
-- Hardcoded Supabase keys removed. Configure through environment variables (see `.env.example`); `src/lib/supabase-secure.ts` is the client.
-- Phase 1 (done): self-hosted Docker stack (`deploy/`), CRQ schema with tenant RLS (`supabase/migrations/`), real login, and live tenant data on Overview, Events, Assets, Access Control and Audit Trail. Other tabs still show sample content and say so on screen.
-- Next: Phase 2, the FAIR Monte Carlo engine. See `docs/phase1-plan.md` for the roadmap.
-
-Deploying: see [deploy/README.md](deploy/README.md).
-
-Legacy generator notes and the v2.2 pre-release reports are kept in `docs/legacy/` for reference.
+- `src/` web app (React 18, TypeScript, Vite, Tailwind/shadcn). `src/engine/` holds the risk and cost engines, shared with the API.
+- `server/` API service (Express 5): simulations, risk runs, telemetry ingest, connectors (`server/connectors/`), invitations, SSO, data export and account deletion, scheduled jobs.
+- `supabase/migrations/` database schema, row-level security and database functions. Applied in order by the stack's migration runner.
+- `deploy/` Docker Compose stack: Postgres, GoTrue, PostgREST, nginx gateway, API, migrations, backups, optional off-host backups.
+- `reference/vcdb/` public breach-loss data (CC BY-SA 4.0, see its README). `scripts/build-vcdb-losses.py` rebuilds it.
+- `tests/engine`, `tests/server` unit tests (Jest). `tests/stack/` end-to-end checks against a running stack.
+- `docs/phase1-plan.md` original build plan.
 
 ## Develop
 
 ```bash
 pnpm install
-pnpm dev            # Vite dev server
-pnpm exec tsc --noEmit -p tsconfig.app.json
-pnpm exec vite build
-pnpm test           # Jest
+pnpm dev              # Vite dev server
+pnpm typecheck        # web app
+pnpm build:server     # API bundle (dist-server/main.mjs)
+pnpm test             # unit tests
+pnpm build:preview    # offline view-only preview with demo data (dist-preview/)
 ```
 
-Baseline on import: typecheck clean, build passes, 146 tests pass / 83 skipped (need env), ESLint reports ~690 issues (mostly `any` in tests).
+The stack test needs the Compose stack running and the keys from `deploy/.env`:
 
-## Layout
+```bash
+set -a; . deploy/.env; set +a
+SITE_URL=http://localhost:8080 pnpm test:stack
+```
 
-- `src/` React 18 + TypeScript + Vite + Tailwind/shadcn front end; `src/server`, `src/routes`, `src/services` Express API stubs
-- `migrations/`, `db/` Supabase/PostgreSQL schema with RLS
-- `services/` service skeletons (compliance, KMS, licensing, normalizer, ingest, retention, secrets vault)
-- `packages/connectors-sdk`, `connectors/` connector SDK with Tenable, Splunk, ServiceNow
-- `Dockerfile`, `docker-compose.yml`, `nginx.conf` static front-end container
+CI runs the type check, build and unit tests, then starts the full stack and runs the stack test.

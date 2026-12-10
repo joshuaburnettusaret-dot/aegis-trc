@@ -30,6 +30,7 @@ describe('model parameter governance helpers', () => {
     expect(bad({ 'loss.primaryShareOfValue.low': 0.5 }).join()).toMatch(/low must be above 0 and below high/);
     expect(bad({ 'loss.defaultValue.low': 5_000_000 }).join()).toMatch(/ordered/);
     expect(bad({ tefWindowDays: 5 }).join()).toMatch(/30 to 3650/);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- deliberately adds an unknown key
     const extra = structuredClone(DEFAULT_MODEL_PARAMS) as any;
     extra.tier1.tefPerAssetYear.NEW = 1;
     expect(validateProposal(extra, DEFAULT_MODEL_PARAMS).problems.join()).toMatch(/no added or removed keys/);

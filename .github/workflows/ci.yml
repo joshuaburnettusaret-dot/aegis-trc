@@ -23,8 +23,8 @@ jobs:
         run: pnpm exec vite build
       - name: Test
         run: pnpm exec jest
-      - name: Lint (report only until the backlog is cleared)
-        run: pnpm exec eslint . || true
+      - name: Lint
+        run: pnpm exec eslint .
 
   stack:
     runs-on: ubuntu-latest

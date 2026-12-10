@@ -24,7 +24,7 @@ export interface BoardReport {
 export function money(v: number | null | undefined, currency: 'USD' | 'EUR') {
   if (v == null || !Number.isFinite(v)) return '—';
   // Fixed locale and plain spaces: the PDF's built-in fonts have no narrow no-break space.
-  return new Intl.NumberFormat('en-GB', { style: 'currency', currency, maximumFractionDigits: 0 }).format(v).replace(/[  ]/g, ' ');
+  return new Intl.NumberFormat('en-GB', { style: 'currency', currency, maximumFractionDigits: 0 }).format(v).replace(/[\u00a0\u202f]/g, ' ');
 }
 const pct = (v: number) => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%`;
 

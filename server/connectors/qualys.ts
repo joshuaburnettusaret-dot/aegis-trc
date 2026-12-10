@@ -46,6 +46,7 @@ async function getXml(ctx: PullContext, url: string) {
   }
 }
 
+/* eslint-disable @typescript-eslint/no-explicit-any -- parsed Qualys XML has no static shape; values are checked as they are read */
 interface Kb { cves: string[]; cvss: number | null; exploit: boolean; title: string }
 export function parseKb(doc: unknown): Map<string, Kb> {
   const out = new Map<string, Kb>();
@@ -69,6 +70,7 @@ export function parseDetections(doc: unknown): { hosts: QHost[]; next?: string }
   const r = (doc as any)?.HOST_LIST_VM_DETECTION_OUTPUT?.RESPONSE;
   return { hosts: r?.HOST_LIST?.HOST ?? [], next: str(r?.WARNING?.URL) };
 }
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 export function mapQualysHost(h: QHost, kb: Map<string, Kb>) {
   if (!h.ID) return [];
