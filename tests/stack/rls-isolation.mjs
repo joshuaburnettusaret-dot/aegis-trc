@@ -21,15 +21,27 @@ function check(name, ok, detail = '') {
   if (!ok) failures++;
 }
 
-async function makeUser(label) {
+async function makeUser(label, appMetadata) {
   const email = `${label}-${run}@example.test`;
   const password = `pw-${randomUUID()}`;
-  const { error } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
+  const { error } = await admin.auth.admin.createUser({ email, password, email_confirm: true, app_metadata: appMetadata });
   if (error) throw new Error(`createUser ${label}: ${error.message}`);
   const client = createClient(url, anonKey, opts);
   const { error: signErr } = await client.auth.signInWithPassword({ email, password });
   if (signErr) throw new Error(`signIn ${label}: ${signErr.message}`);
-  return { email, client };
+  const { data: sess } = await client.auth.getSession();
+  return { email, client, token: sess.session.access_token };
+}
+
+async function api(path, token, body) {
+  const res = await fetch(`${url}/api${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let json = null;
+  try { json = await res.json(); } catch { /* empty */ }
+  return { status: res.status, json };
 }
 
 const alice = await makeUser('alice');
@@ -103,6 +115,77 @@ const { data: audit } = await alice.client.from('audit_events').select('action,t
 check('audit trail records changes', (audit ?? []).some((a) => a.target_type === 'assets'), `${audit?.length} rows`);
 const { error: auditWrite } = await alice.client.from('audit_events').insert({ tenant_id: tA, action: 'forged' });
 check('users cannot write audit rows', !!auditWrite);
+
+// Simulations: only the engine (service role) stores runs, through the API
+const { data: ana } = { data: await makeUser('ana') }; // analyst in Alice's tenant
+await alice.client.rpc('add_member_by_email', { p_tenant: tA, p_email: ana.email, p_role: 'analyst' });
+const fairInputs = {
+  currency: 'USD', years: 1,
+  buckets: [{ bucket: 'EXT_WEB:LEGACY_UNSUPPORTED', tefMean: 2, tefStrength: 2, vulnMean: 0.3, vulnStrength: 10,
+    primaryLoss: { low: 20000, high: 500000 } }],
+};
+const { error: fairErr } = await ana.client.from('scenarios').update({ fair_inputs: fairInputs }).eq('id', scen?.id);
+check('analyst edits scenario inputs', !fairErr, fairErr?.message);
+const { error: directRun } = await ana.client.from('simulation_runs').insert({
+  tenant_id: tA, scenario_id: scen?.id, engine_version: 'forged', iterations: 1000, currency: 'USD',
+  inputs_snapshot: {}, p10: 0, p50: 0, p90: 0, tier_source: 'analyst_prior',
+});
+check('users cannot write simulation runs directly', !!directRun);
+const health = await api('/health');
+check('api health', health.status === 200, String(health.status));
+const noAuth = await api('/v1/simulations', null, { scenario_id: scen?.id, iterations: 2000 });
+check('api requires sign-in', noAuth.status === 401, String(noAuth.status));
+const runRes = await api('/v1/simulations', ana.token, { scenario_id: scen?.id, iterations: 5000, seed: 7 });
+check('analyst runs simulation via api', runRes.status === 201 && runRes.json?.engine_version?.startsWith('fair-mc-'),
+  `${runRes.status} ${JSON.stringify(runRes.json)?.slice(0, 200)}`);
+check('run records provenance', runRes.json?.seed === 7 && runRes.json?.fx_source && runRes.json?.tier_source === 'analyst_prior'
+  && Number(runRes.json?.p90) >= Number(runRes.json?.p50));
+const veraRun = await api('/v1/simulations', vera.token, { scenario_id: scen?.id, iterations: 2000 });
+check('viewer cannot run simulations', veraRun.status === 403, String(veraRun.status));
+const bobRun = await api('/v1/simulations', bob.token, { scenario_id: scen?.id, iterations: 2000 });
+check('outsider cannot run on another tenant', bobRun.status === 404, String(bobRun.status));
+const { data: veraRuns } = await vera.client.from('simulation_runs').select('id').eq('tenant_id', tA);
+check('viewer can read runs', (veraRuns ?? []).length === 1);
+const { data: bobRuns } = await bob.client.from('simulation_runs').select('id').eq('tenant_id', tA);
+check("bob cannot read alice's runs", (bobRuns ?? []).length === 0);
+
+// Reporting currency: free during onboarding, approval required after rollout
+const olga = await makeUser('olga'); // second owner in Alice's tenant
+await alice.client.rpc('add_member_by_email', { p_tenant: tA, p_email: olga.email, p_role: 'owner' });
+const pat = await makeUser('pat', { platform_admin: true });
+const tenantRow = async () => (await alice.client.from('tenants').select('base_currency,rollout_status').eq('id', tA).single()).data;
+const { error: anaCur } = await ana.client.rpc('set_reporting_currency', { p_tenant: tA, p_currency: 'EUR' });
+check('analyst cannot set currency', !!anaCur);
+const { error: setCur } = await alice.client.rpc('set_reporting_currency', { p_tenant: tA, p_currency: 'EUR' });
+check('owner sets currency during onboarding', !setCur && (await tenantRow())?.base_currency === 'EUR', setCur?.message);
+const { error: directCur } = await alice.client.from('tenants').update({ base_currency: 'USD' }).eq('id', tA);
+check('currency cannot be changed by direct update', !!directCur || (await tenantRow())?.base_currency === 'EUR');
+const { error: doneErr } = await alice.client.rpc('complete_rollout', { p_tenant: tA });
+check('owner completes rollout', !doneErr && (await tenantRow())?.rollout_status === 'active', doneErr?.message);
+const { error: lockedCur } = await alice.client.rpc('set_reporting_currency', { p_tenant: tA, p_currency: 'USD' });
+check('currency locked after rollout', !!lockedCur);
+const { data: req1, error: req1Err } = await alice.client.rpc('request_currency_change',
+  { p_tenant: tA, p_currency: 'USD', p_reason: 'Donor reporting moved to USD' });
+check('owner requests currency change', !req1Err && !!req1, req1Err?.message);
+const { error: selfApprove } = await alice.client.rpc('decide_currency_change', { p_request: req1, p_approve: true });
+check('requester cannot approve own request', !!selfApprove);
+const { error: anaApprove } = await ana.client.rpc('decide_currency_change', { p_request: req1, p_approve: true });
+check('analyst cannot approve', !!anaApprove);
+const { error: bobApprove } = await bob.client.rpc('decide_currency_change', { p_request: req1, p_approve: true });
+check('outsider cannot approve', !!bobApprove);
+const { error: olgaApprove } = await olga.client.rpc('decide_currency_change', { p_request: req1, p_approve: true, p_note: 'ok' });
+check('second owner approves', !olgaApprove && (await tenantRow())?.base_currency === 'USD', olgaApprove?.message);
+const { data: req2 } = await alice.client.rpc('request_currency_change',
+  { p_tenant: tA, p_currency: 'EUR', p_reason: 'Back to EUR for EU programme' });
+const { data: patPending } = await pat.client.rpc('pending_currency_requests');
+check('platform admin sees pending requests', (patPending ?? []).some((r) => r.id === req2));
+const { data: bobPending, error: bobPendErr } = await bob.client.rpc('pending_currency_requests');
+check('non-admin cannot list all pending requests', !!bobPendErr || (bobPending ?? []).length === 0);
+const { error: patApprove } = await pat.client.rpc('decide_currency_change', { p_request: req2, p_approve: true, p_note: 'agreed with customer' });
+check('platform admin approves', !patApprove && (await tenantRow())?.base_currency === 'EUR', patApprove?.message);
+const { data: curAudit } = await alice.client.from('audit_events').select('action,target_type').eq('tenant_id', tA);
+check('currency decisions audited', (curAudit ?? []).filter((a) => a.target_type === 'currency_change_requests').length >= 4,
+  JSON.stringify(curAudit?.map((a) => `${a.target_type}:${a.action}`)));
 
 // Anonymous
 const { data: anonData } = await anon.from('assets').select('id');

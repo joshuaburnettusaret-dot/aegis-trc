@@ -97,3 +97,6 @@ temp/
 *.njsproj
 *.sln
 *.sw?
+# Stack secrets
+deploy/.env
+**/.env

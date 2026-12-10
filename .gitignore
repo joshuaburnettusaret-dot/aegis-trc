@@ -13,3 +13,4 @@ gitleaks-report.json
 deploy/.env
 deploy/backups/
 dist-preview/
+dist-server/

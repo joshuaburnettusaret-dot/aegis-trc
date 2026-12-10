@@ -42,7 +42,7 @@ jobs:
           cp .env.example .env
           ./gen-keys.sh >> .env
           sed -i 's/^MAILER_AUTOCONFIRM=false/MAILER_AUTOCONFIRM=true/' .env
-          docker compose up -d --build --wait db auth rest web
+          docker compose up -d --build --wait db auth rest api web
       - name: Tenant isolation tests
         run: |
           set -a; . deploy/.env; set +a
