@@ -10,6 +10,10 @@ import {
 } from '../src/engine/modelA';
 import { CROSSWALK_VERSION } from '../src/engine/crosswalk';
 import { enrichFinding } from '../src/engine/exploitIntel';
+import { sizeGroup, type ExternalLossLibrary } from '../src/engine/externalLoss';
+import vcdb from '../reference/vcdb/losses.json';
+
+const VCDB_LOSSES = vcdb as unknown as ExternalLossLibrary;
 import { intelProvenance, loadIntel } from './threatIntel';
 import { ENGINE_VERSION } from '../src/engine/fair';
 import { newSeed } from '../src/engine/random';
@@ -65,8 +69,8 @@ export async function recomputeRisk(db: Postgrest, tenantId: string, trigger: 'i
 export async function computeRisk(
   db: Postgrest, tenantId: string, trigger: 'ingest' | 'manual' | 'schedule', userId: string | null, override?: ModelParams, fixedSeed?: number,
 ) {
-  const [tenant] = await db.request<Array<{ base_currency: Currency; is_demo: boolean }>>(
-    `/tenants?id=eq.${tenantId}&select=base_currency,is_demo`);
+  const [tenant] = await db.request<Array<{ base_currency: Currency; is_demo: boolean; industry_naics: string | null; employee_band: string | null }>>(
+    `/tenants?id=eq.${tenantId}&select=base_currency,is_demo,industry_naics,employee_band`);
   if (!tenant) throw new RiskError(404, 'organisation not found');
   const reporting = tenant.base_currency;
   const params = override ?? await loadParams(db, tenantId);
@@ -114,7 +118,10 @@ export async function computeRisk(
       `/canonical_events?tenant_id=eq.${tenantId}&entity_id=eq.${id}&event_type=eq.TEF&select=occurred_at&order=occurred_at.asc&limit=1`);
     if (first[0]) observedSince[id] = first[0].occurred_at;
   }
-  const buckets = computePosteriors({ assets, findings, tefEvents, params, valueScale: 1, observedSince });
+  // Public breach-loss evidence (VCDB, 2025 USD) needs a USD rate into the reporting currency; without one it is left out.
+  const usd = await latestRate(db, 'USD', reporting);
+  const external = usd ? { lib: VCDB_LOSSES, profile: { industry: tenant.industry_naics, size: sizeGroup(tenant.employee_band) }, usdRate: usd.rate } : undefined;
+  const buckets = computePosteriors({ assets, findings, tefEvents, params, valueScale: 1, observedSince, external });
   const seed = fixedSeed ?? newSeed();
   const sim = simulatePortfolio(buckets, 20000, seed);
   if (!sim) return null;
@@ -151,6 +158,12 @@ export async function computeRisk(
       failedFindings: open.filter((f) => f.control_outcome === 'failed').length,
       exploitIntel: { ...(await intelProvenance(db)), epssThreshold: params.exploitIntel.epssThreshold,
         kevFindings: open.filter((f) => f.kev).length, epssFindings: open.filter((f) => f.exploit_basis === 'epss').length },
+      externalLoss: {
+        source: VCDB_LOSSES.source, license: VCDB_LOSSES.license, attribution: VCDB_LOSSES.attribution, sourceDate: VCDB_LOSSES.source_date,
+        priceYear: VCDB_LOSSES.price_year, used: !!external && params.loss.external.maxWeight > 0, usdRate: usd?.rate ?? null,
+        profile: external?.profile ?? null,
+        bucketsUsing: buckets.filter((b) => b.loss.external).length,
+      },
       assetsTotal: assets.length, assetsScanned: assets.filter((a) => a.scanned).length, tefEvents: tefEvents.length,
     },
   };

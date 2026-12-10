@@ -202,8 +202,20 @@ export function RiskRegister() {
               {r.params_version.includes('working-default')
                 ? 'Model parameters are the design package working defaults, pending CIO/CISO review (Configuration tab).'
                 : `Model parameters: approved set ${r.params_version} (Configuration tab).`}{' '}
-              Loss size is a default share of asset value until incident cost data is connected.
+              {res.externalLoss?.used && (res.externalLoss.bucketsUsing ?? 0) > 0
+                ? 'Loss size blends a share of each asset\'s value with public breach losses at similar organisations (below); your own incident costs will take precedence once connected.'
+                : 'Loss size is a default share of asset value until public breach evidence or incident cost data is available.'}
             </p>
+            {res.externalLoss?.used && (res.externalLoss.bucketsUsing ?? 0) > 0 && (
+              <p className="text-xs text-slate-400">
+                Public breach evidence: {res.externalLoss.bucketsUsing} of {res.buckets?.length ?? 0} asset groups use reported losses from comparable
+                incidents ({res.externalLoss.profile?.industry ? `industry ${res.externalLoss.profile.industry.slice(0, 2)}` : 'all industries'},{' '}
+                {res.externalLoss.profile?.size ?? 'all sizes'}), restated in {res.externalLoss.priceYear} US dollars{res.externalLoss.usdRate != null && res.externalLoss.usdRate !== 1 ? ' and converted at the latest ECB rate' : ''}.{' '}
+                <a className="underline" href="https://github.com/vz-risk/VCDB" target="_blank" rel="noreferrer">{res.externalLoss.source}</a>,{' '}
+                <a className="underline" href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">{res.externalLoss.license}</a>
+                {res.externalLoss.sourceDate ? ` (data of ${res.externalLoss.sourceDate})` : ''}.
+              </p>
+            )}
             <p className="text-xs text-slate-500">
               {r.model_version} · {r.params_version} · crosswalk {r.crosswalk_version} · engine {r.engine_version} · {r.iterations.toLocaleString()} iterations · seed {r.seed}
             </p>

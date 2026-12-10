@@ -12,6 +12,7 @@
 import { z } from 'zod';
 import { simulate, type BucketInput, type SimulationResult } from './fair';
 import type { CanonicalTier } from './crosswalk';
+import { blendRange, credibility, externalEvidence, type ExternalLossLibrary, type MatchLevel, type OrgProfile } from './externalLoss';
 
 export const MODEL_VERSION = 'model-a-1.0';
 
@@ -36,6 +37,15 @@ export const ModelParamsSchema = z.object({
     secondaryShareOfValue: z.object({ low: z.number().positive(), high: z.number().positive() }),
     /** Value used when an asset has no estimate, by criticality, in the reporting currency (working default). */
     defaultValue: z.object({ critical: z.number(), high: z.number(), medium: z.number(), low: z.number() }),
+    /** Public breach-loss evidence (src/engine/externalLoss.ts). Sets stored before v1.2 get the working default. */
+    external: z.object({
+      /** Credibility constant k: public evidence weight is n / (n + k). */
+      credibilityK: z.number().positive(),
+      /** Upper bound on that weight; 0 switches public evidence off. */
+      maxWeight: z.number().min(0).max(1),
+      /** Fewest matching public incidents before a match level is used. */
+      minEvents: z.number().min(2),
+    }).default({ credibilityK: 20, maxWeight: 0.5, minEvents: 5 }),
   }),
   /** Public exploitation evidence (src/engine/exploitIntel.ts). Sets stored before v1.1 get the working default. */
   exploitIntel: z.object({
@@ -47,7 +57,7 @@ export type ModelParams = z.infer<typeof ModelParamsSchema>;
 
 /** Working defaults. GRL 4, 13 values are from the design package; the rest are flagged for SME review. */
 export const DEFAULT_MODEL_PARAMS: ModelParams = {
-  version: 'params-1.1-working-default',
+  version: 'params-1.2-working-default',
   nFull: { tef: 50, vuln: 100, loss: 20 },
   dedupWindowMinutes: 15,
   tefWindowDays: 365,
@@ -66,10 +76,14 @@ export const DEFAULT_MODEL_PARAMS: ModelParams = {
     secondaryProbabilityByClass: { DATA_STORE: 0.3, IDENTITY_INFRA: 0.15, EXT_WEB: 0.1, default: 0.05 },
     secondaryShareOfValue: { low: 0.01, high: 0.5 },
     defaultValue: { critical: 1_000_000, high: 400_000, medium: 100_000, low: 25_000 },
+    // Working defaults pending CIO/CISO review: public breaches skew large, so they never outweigh the organisation's own values.
+    external: { credibilityK: 20, maxWeight: 0.5, minEvents: 5 },
   },
   // Working default pending CIO/CISO review: a CVE with a 10% or higher chance of exploitation in 30 days counts as likely exploited.
   exploitIntel: { epssThreshold: 0.1 },
 };
+
+export interface ExternalUse { n: number; level: MatchLevel; weight: number; low: number; high: number; sample: string[] }
 
 export type TierSource = 'bucket' | 'entity' | 'global';
 
@@ -90,7 +104,14 @@ export interface BucketPosterior {
   key: string; entity_id: string; asset_class: string; primary_control: string; assets: number;
   tef: { alpha: number; beta: number; mean: number; events: number; tierSource: TierSource };
   vuln: { a: number; b: number; mean: number; failed: number; observed: number; tierSource: TierSource };
-  loss: { meanValue: number; valuesEstimated: number; primary: { low: number; high: number }; secondaryProbability: number; secondary: { low: number; high: number } };
+  loss: {
+    meanValue: number; valuesEstimated: number; primary: { low: number; high: number }; secondaryProbability: number; secondary: { low: number; high: number };
+    /** Present when public breach evidence was blended in: ranges are in the reporting currency. */
+    external?: {
+      primary: ExternalUse | null; secondary: ExternalUse | null;
+      valueBased: { primary: { low: number; high: number }; secondary: { low: number; high: number } };
+    };
+  };
   tierSource: TierSource;
   /** Expected annual loss implied by the posterior means (no sampling). */
   ale: number;
@@ -126,6 +147,8 @@ export function computePosteriors(args: {
   valueScale: number; now?: Date;
   /** When detection telemetry started per entity; exposure counts only observed time (default: whole window). */
   observedSince?: Record<string, string>;
+  /** Public breach-loss evidence; usdRate converts its USD amounts to the reporting currency. */
+  external?: { lib: ExternalLossLibrary; profile: OrgProfile; usdRate: number };
 }): BucketPosterior[] {
   const { assets, findings, tefEvents, params } = args;
   const now = args.now ?? new Date();
@@ -161,6 +184,16 @@ export function computePosteriors(args: {
   }
 
   const all = [...raw.values()];
+  const ext = args.external;
+  const extSettings = params.loss.external;
+  const evidenceCache = new Map<string, ReturnType<typeof externalEvidence>>();
+  const evidenceFor = (cls: string) => {
+    if (!ext || extSettings.maxWeight <= 0) return null;
+    if (!evidenceCache.has(cls)) evidenceCache.set(cls, externalEvidence(ext.lib, cls, ext.profile, extSettings));
+    return evidenceCache.get(cls)!;
+  };
+  const use = (e: { low: number; high: number; n: number; level: MatchLevel; sample: string[] } | null): ExternalUse | null =>
+    e && ext ? { n: e.n, level: e.level, weight: credibility(e.n, extSettings), low: e.low * ext.usdRate, high: e.high * ext.usdRate, sample: e.sample } : null;
   return all.map((r) => {
     const years = yearsFor(r.entity);
     const exposure = r.assets.length * years;
@@ -201,9 +234,15 @@ export function computePosteriors(args: {
       return params.loss.defaultValue[a.criticality] * args.valueScale;
     });
     const meanValue = values.reduce((s, v) => s + v, 0) / values.length;
-    const pr = { low: meanValue * params.loss.primaryShareOfValue.low, high: meanValue * params.loss.primaryShareOfValue.high };
+    const prValue = { low: meanValue * params.loss.primaryShareOfValue.low, high: meanValue * params.loss.primaryShareOfValue.high };
     const sp = params.loss.secondaryProbabilityByClass[r.cls] ?? params.loss.secondaryProbabilityByClass.default ?? 0;
-    const sr = { low: meanValue * params.loss.secondaryShareOfValue.low, high: meanValue * params.loss.secondaryShareOfValue.high };
+    const srValue = { low: meanValue * params.loss.secondaryShareOfValue.low, high: meanValue * params.loss.secondaryShareOfValue.high };
+    // Public breach evidence for similar incidents, credibility-weighted against the value-based ranges.
+    const evidence = evidenceFor(r.cls);
+    const extPrimary = use(evidence?.primary ?? null);
+    const extSecondary = use(evidence?.secondary ?? null);
+    const pr = extPrimary ? blendRange(prValue, extPrimary, extPrimary.weight) : prValue;
+    const sr = extSecondary ? blendRange(srValue, extSecondary, extSecondary.weight) : srValue;
 
     const tefMean = (tefA / tefB) * r.assets.length;
     const vulnMean = vA / (vA + vB);
@@ -215,7 +254,11 @@ export function computePosteriors(args: {
       key: key(r.entity, r.cls, r.ctl), entity_id: r.entity, asset_class: r.cls, primary_control: r.ctl, assets: r.assets.length,
       tef: { alpha: tefA, beta: tefB, mean: tefA / tefB, events: r.events, tierSource: tefSource },
       vuln: { a: vA, b: vB, mean: vulnMean, failed: r.failed, observed: r.observed, tierSource: vulnSource },
-      loss: { meanValue, valuesEstimated: estimated, primary: pr, secondaryProbability: sp, secondary: sr },
+      loss: {
+        meanValue, valuesEstimated: estimated, primary: pr, secondaryProbability: sp, secondary: sr,
+        ...(extPrimary || extSecondary
+          ? { external: { primary: extPrimary, secondary: extSecondary, valueBased: { primary: prValue, secondary: srValue } } } : {}),
+      },
       tierSource: weakest,
       ale,
     };

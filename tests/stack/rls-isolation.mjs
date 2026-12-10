@@ -300,6 +300,23 @@ const failedIn = (r) => (r.json?.results?.buckets ?? []).reduce((n, b) => n + b.
 check('exploit evidence feeds the vulnerability posterior', failedIn(rrIntel) === failedIn(rrNoIntel) + 1, `${failedIn(rrNoIntel)} -> ${failedIn(rrIntel)}`);
 await admin.from('cve_intel').delete().eq('cve', testCve);
 
+// Organisation profile (industry, size) steers public breach-loss evidence (VCDB, CC BY-SA 4.0)
+const { error: veraProfile } = await vera.client.rpc('set_organisation_profile', { p_tenant: tA, p_industry: '52', p_band: '101-1000' });
+check('viewer cannot set organisation profile', !!veraProfile);
+const { error: badProfile } = await alice.client.rpc('set_organisation_profile', { p_tenant: tA, p_industry: 'bank', p_band: '101-1000' });
+check('invalid industry code rejected', !!badProfile);
+const { error: setProfile } = await alice.client.rpc('set_organisation_profile', { p_tenant: tA, p_industry: '52', p_band: '101-1000' });
+check('admin sets organisation profile', !setProfile, setProfile?.message);
+const rrExt = await api('/v1/risk-runs', ana.token, { tenant_id: tA });
+const extInfo = rrExt.json?.results?.externalLoss;
+check('public breach evidence used with attribution', extInfo?.used === true && extInfo?.bucketsUsing >= 1 && extInfo?.license === 'CC BY-SA 4.0'
+  && extInfo?.profile?.industry === '52' && extInfo?.profile?.size === 'small', JSON.stringify(extInfo)?.slice(0, 240));
+const extBucket = rrExt.json?.results?.buckets?.find((b) => b.loss.external);
+check('bucket records public evidence and value-based range', !!extBucket?.loss.external.valueBased && extBucket.loss.external.primary?.n >= 5,
+  JSON.stringify(extBucket?.loss)?.slice(0, 240));
+const { data: profAudit } = await alice.client.from('audit_events').select('details').eq('tenant_id', tA).eq('target_type', 'tenants');
+check('profile change audited', (profAudit ?? []).some((a) => a.details?.industry_naics === '52'));
+
 const { data: veraRisk } = await vera.client.from('risk_runs').select('id').eq('tenant_id', tA);
 check('viewer reads risk register', (veraRisk ?? []).length >= 2);
 const { data: bobRisk } = await bob.client.from('risk_runs').select('id').eq('tenant_id', tA);

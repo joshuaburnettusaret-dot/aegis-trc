@@ -8,7 +8,7 @@ describe('model parameter governance helpers', () => {
     expect(leaves.find((l) => l.path === 'tier1.vulnByControl.UNMANAGED')).toMatchObject({ group: 'vulnerability', unit: 'probability' });
     expect(leaves.find((l) => l.path === 'loss.defaultValue.critical')).toMatchObject({ unit: 'reporting currency' });
     expect(leaves.some((l) => l.path === 'version')).toBe(false);
-    expect(leaves.length).toBe(34);
+    expect(leaves.length).toBe(37);
   });
 
   it('applies edits without touching the original and reports the diff', () => {

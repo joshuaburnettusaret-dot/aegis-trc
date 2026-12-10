@@ -19,6 +19,8 @@ export interface RiskRun {
     findings?: Array<{ id: string; asset_id: string; asset_name: string; cve: string | null; title: string | null;
       canonical_tier: string; control_outcome: 'failed' | 'held'; cvss: number | null; riskShare: number;
       exploit_basis?: 'scanner' | 'kev' | 'epss' | null; kev?: boolean; kev_ransomware?: boolean; epss?: number | null }>;
+    externalLoss?: { source: string; license: string; attribution: string; sourceDate: string | null; priceYear: number; used: boolean;
+      usdRate: number | null; profile: { industry: string | null; size: string | null } | null; bucketsUsing: number };
     exploitIntel?: { kevCatalog: string | null; epssDate: string | null; epssThreshold: number; kevFindings: number; epssFindings: number };
     failedFindings?: number; assetsTotal?: number; assetsScanned?: number; tefEvents?: number;
   };

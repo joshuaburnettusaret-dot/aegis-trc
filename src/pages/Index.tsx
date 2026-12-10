@@ -18,6 +18,7 @@ import { CostingWorkspace } from '@/components/crq/CostingWorkspace';
 import { ScenarioWorkspace } from '@/components/crq/ScenarioWorkspace';
 import { OrganisationSettings, CurrencyApprovals } from '@/components/crq/OrganisationSettings';
 import { ModelParametersPanel, ParameterApprovals } from '@/components/crq/ModelParameters';
+import { OrganisationProfile } from '@/components/crq/OrganisationProfile';
 import { TenantSwitcher } from '@/components/crq/TenantSwitcher';
 import { SampleDataNotice, EmptyState } from '@/components/crq/SampleDataNotice';
 import { useAssets, useEntities, useEvents, useSimulationRuns, formatMoney } from '@/hooks/useCrqData';
@@ -234,6 +235,7 @@ export default function Dashboard() {
 
           <TabsContent value="config" className="space-y-6">
             <OrganisationSettings />
+            <OrganisationProfile />
             <CurrencyApprovals />
             <ModelParametersPanel />
             <ParameterApprovals />

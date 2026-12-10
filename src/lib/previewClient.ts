@@ -10,6 +10,10 @@ import { starterBucketInput } from '@/engine/starterPriors';
 import { buildCostRunRecord, EstimateItemsSchema } from '@/engine/costing';
 import { assetRisks, computePosteriors, DEFAULT_MODEL_PARAMS, headlineConfidence, MODEL_VERSION, simulatePortfolio, type ModelParams } from '@/engine/modelA';
 import { validateProposal } from '@/engine/paramGovernance';
+import { sizeGroup, type ExternalLossLibrary } from '@/engine/externalLoss';
+import vcdb from '../../reference/vcdb/losses.json';
+
+const VCDB_LOSSES = vcdb as unknown as ExternalLossLibrary;
 import { controlOutcome, CROSSWALK_VERSION, toCanonicalTier } from '@/engine/crosswalk';
 import { ENGINE_VERSION } from '@/engine/fair';
 import { IngestRequest } from '@/engine/ingestSchema';
@@ -135,7 +139,7 @@ const costEstimates: Row[] = [{
   created_at: iso(5 * day), updated_at: iso(5 * day),
 }];
 
-const tenant: Row = { id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', is_demo: true, base_currency: 'EUR', rollout_status: 'onboarding' };
+const tenant: Row = { id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', is_demo: true, base_currency: 'EUR', rollout_status: 'onboarding', industry_naics: null, employee_band: null };
 
 const finding = (n: number, ref: string, cve: string | null, title: string, cvss: number | null, native: string | null, exploit: boolean) => {
   const a = A(ref);
@@ -257,6 +261,11 @@ function rpc(fn: string, args: Row = {}): Promise<Result> {
       logAudit('update', 'tenants', TENANT, { base_currency: { from: tenant.base_currency, to: args.p_currency } });
       tenant.base_currency = args.p_currency;
       return ok();
+    case 'set_organisation_profile':
+      tenant.industry_naics = args.p_industry || null;
+      tenant.employee_band = args.p_band || null;
+      logAudit('update', 'tenants', TENANT, { industry_naics: tenant.industry_naics, employee_band: tenant.employee_band });
+      return ok();
     case 'complete_rollout':
       tenant.rollout_status = 'active';
       logAudit('update', 'tenants', TENANT, { rollout_status: 'active' });
@@ -317,7 +326,10 @@ function previewRisk(trigger: 'ingest' | 'manual' | 'schedule', override?: Model
   const tef = tables.canonical_events.filter((e) => e.event_type === 'TEF' && (e.canonical_tier === 'Critical' || e.canonical_tier === 'High'))
     .map((e) => { const a = byId.get(e.asset_id); const [c, k] = e.bucket_key.split(':'); return { entity_id: e.entity_id, asset_class: a?.asset_class ?? c, primary_control: a?.primary_control ?? k, occurred_at: e.occurred_at }; });
   const P = override ?? previewParamsInForce();
-  const buckets = computePosteriors({ assets: assetsM, findings: fs, tefEvents: tef, params: P, valueScale: 1 });
+  // Illustrative USD/EUR rate for the offline preview only (the server uses the latest ECB rate).
+  const usdRate = tenant.base_currency === 'USD' ? 1 : 1 / 1.08;
+  const external = { lib: VCDB_LOSSES, profile: { industry: tenant.industry_naics, size: sizeGroup(tenant.employee_band) }, usdRate };
+  const buckets = computePosteriors({ assets: assetsM, findings: fs, tefEvents: tef, params: P, valueScale: 1, external });
   const seed = fixedSeed ?? newSeed();
   const sim = simulatePortfolio(buckets, 20000, seed)!;
   const risks = assetRisks(buckets, assetsM, fs, P, 1);
@@ -341,6 +353,9 @@ function previewRisk(trigger: 'ingest' | 'manual' | 'schedule', override?: Model
           control_outcome: f.control_outcome, cvss: f.cvss, riskShare: f.control_outcome === 'failed' && r?.failedFindings ? r.reductionIfRemediated / r.failedFindings : 0 };
       }).sort((x, y) => y.riskShare - x.riskShare),
       failedFindings: open.filter((f) => f.control_outcome === 'failed').length,
+      externalLoss: { source: VCDB_LOSSES.source, license: VCDB_LOSSES.license, attribution: VCDB_LOSSES.attribution, sourceDate: VCDB_LOSSES.source_date,
+        priceYear: VCDB_LOSSES.price_year, used: P.loss.external.maxWeight > 0, usdRate, profile: external.profile,
+        bucketsUsing: buckets.filter((b) => b.loss.external).length },
       assetsTotal: assetsM.length, assetsScanned: assetsM.filter((a) => a.scanned).length, tefEvents: tef.length,
     },
   };
