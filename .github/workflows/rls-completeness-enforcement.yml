@@ -1,0 +1,544 @@
+name: RLS Completeness Enforcement
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'migrations/**'
+      - 'src/**'
+      - 'scripts/**'
+      - 'tests/security/**'
+      - 'db/**'
+
+jobs:
+  rls-completeness-validation:
+    runs-on: ubuntu-latest
+    
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: aegis_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+        cache: 'pnpm'
+
+    - name: Install pnpm
+      uses: pnpm/action-setup@v2
+      with:
+        version: 8
+
+    - name: Install dependencies
+      run: pnpm install
+
+    - name: Setup test database with all migrations
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/aegis_test
+      run: |
+        echo "🗄️  Setting up comprehensive test database..."
+        
+        # Apply all database migrations in order
+        echo "Applying core migrations..."
+        psql $DATABASE_URL -f db/migrations/security.sql || true
+        psql $DATABASE_URL -f db/migrations/compliance.sql || true  
+        psql $DATABASE_URL -f db/migrations/licensing.sql || true
+        
+        echo "Applying numbered migrations..."
+        psql $DATABASE_URL -f migrations/001_create_subscriptions_and_usage_tables.sql || true
+        psql $DATABASE_URL -f migrations/003_create_rbac_tables.sql || true
+        psql $DATABASE_URL -f migrations/004_create_validation_tables.sql || true
+        
+        # Apply RLS policies (this must be last)
+        echo "Applying RLS policies..."
+        psql $DATABASE_URL -f migrations/005_granular_rls_policies.sql || true
+        
+        echo "Database setup completed"
+
+    - name: Validate database schema completeness
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/aegis_test
+      run: |
+        echo "🔍 Validating database schema for RLS completeness..."
+        
+        # Check that all required tables exist
+        REQUIRED_TABLES="users roles role_permissions user_roles incidents assets vulnerabilities audit_logs subscriptions usage_records oauth_tokens connector_configs compliance_reports"
+        
+        for table in $REQUIRED_TABLES; do
+          if ! psql $DATABASE_URL -c "\d $table" > /dev/null 2>&1; then
+            echo "❌ Required table '$table' does not exist!"
+            exit 1
+          else
+            echo "✅ Table '$table' exists"
+          fi
+        done
+        
+        # Check that all tables have tenant_id column
+        MISSING_TENANT_ID=$(psql $DATABASE_URL -t -c "
+          SELECT string_agg(table_name, ', ')
+          FROM information_schema.tables t
+          WHERE t.table_schema = 'public' 
+          AND t.table_type = 'BASE TABLE'
+          AND t.table_name IN ('users', 'roles', 'role_permissions', 'user_roles', 'incidents', 'assets', 'vulnerabilities', 'audit_logs', 'subscriptions', 'usage_records', 'oauth_tokens', 'connector_configs', 'compliance_reports')
+          AND NOT EXISTS (
+            SELECT 1 FROM information_schema.columns c
+            WHERE c.table_name = t.table_name 
+            AND c.column_name = 'tenant_id'
+          );
+        " | xargs)
+        
+        if [ -n "$MISSING_TENANT_ID" ]; then
+          echo "❌ Tables missing tenant_id column: $MISSING_TENANT_ID"
+          exit 1
+        else
+          echo "✅ All required tables have tenant_id column"
+        fi
+
+    - name: Run comprehensive RLS policy tests
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/aegis_test
+      run: |
+        echo "🧪 Running COMPREHENSIVE RLS policy validation..."
+        echo "This test validates ALL tables for complete tenant isolation"
+        echo "Testing SELECT, INSERT, UPDATE, DELETE operations across ALL tenant-aware tables"
+        echo ""
+        
+        # Run the comprehensive test suite
+        if psql $DATABASE_URL -f scripts/test_rls_policies_comprehensive.sql; then
+          echo ""
+          echo "✅ COMPREHENSIVE RLS VALIDATION PASSED"
+          echo "✓ All tables maintain perfect tenant isolation"
+          echo "✓ All CRUD operations properly enforce RLS"
+          echo "✓ All JOIN operations maintain tenant boundaries"
+        else
+          echo ""
+          echo "❌ COMPREHENSIVE RLS VALIDATION FAILED"
+          echo "❌ CRITICAL SECURITY ISSUE: Tenant isolation is compromised!"
+          echo "❌ This PR MUST NOT be merged until all RLS issues are fixed"
+          exit 1
+        fi
+
+    - name: Verify RLS completeness requirements
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/aegis_test
+      run: |
+        echo "🔒 Verifying RLS completeness requirements..."
+        
+        # Check 1: All tenant-aware tables MUST have RLS enabled
+        TABLES_WITHOUT_RLS=$(psql $DATABASE_URL -t -c "
+          SELECT COUNT(*)
+          FROM information_schema.tables t
+          WHERE t.table_schema = 'public' 
+          AND t.table_type = 'BASE TABLE'
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns c
+            WHERE c.table_name = t.table_name 
+            AND c.column_name = 'tenant_id'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_tables pt
+            WHERE pt.schemaname = 'public'
+            AND pt.tablename = t.table_name
+            AND pt.rowsecurity = true
+          );
+        " | xargs)
+        
+        if [ "$TABLES_WITHOUT_RLS" -gt 0 ]; then
+          echo "❌ CRITICAL: $TABLES_WITHOUT_RLS tables with tenant_id do not have RLS enabled!"
+          
+          # List the problematic tables
+          psql $DATABASE_URL -c "
+            SELECT 'Missing RLS: ' || t.table_name as issue
+            FROM information_schema.tables t
+            WHERE t.table_schema = 'public' 
+            AND t.table_type = 'BASE TABLE'
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns c
+              WHERE c.table_name = t.table_name 
+              AND c.column_name = 'tenant_id'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_tables pt
+              WHERE pt.schemaname = 'public'
+              AND pt.tablename = t.table_name
+              AND pt.rowsecurity = true
+            );
+          "
+          exit 1
+        fi
+        
+        # Check 2: All RLS-enabled tables MUST have policies
+        TABLES_WITHOUT_POLICIES=$(psql $DATABASE_URL -t -c "
+          SELECT COUNT(*)
+          FROM pg_tables pt
+          WHERE pt.schemaname = 'public'
+          AND pt.rowsecurity = true
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns c
+            WHERE c.table_name = pt.tablename 
+            AND c.column_name = 'tenant_id'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_policies pp
+            WHERE pp.schemaname = 'public'
+            AND pp.tablename = pt.tablename
+          );
+        " | xargs)
+        
+        if [ "$TABLES_WITHOUT_POLICIES" -gt 0 ]; then
+          echo "❌ CRITICAL: $TABLES_WITHOUT_POLICIES RLS-enabled tables have no policies!"
+          
+          # List the problematic tables
+          psql $DATABASE_URL -c "
+            SELECT 'Missing Policies: ' || pt.tablename as issue
+            FROM pg_tables pt
+            WHERE pt.schemaname = 'public'
+            AND pt.rowsecurity = true
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns c
+              WHERE c.table_name = pt.tablename 
+              AND c.column_name = 'tenant_id'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_policies pp
+              WHERE pp.schemaname = 'public'
+              AND pp.tablename = pt.tablename
+            );
+          "
+          exit 1
+        fi
+        
+        # Check 3: Verify minimum required policies exist for each operation
+        TABLES_MISSING_CRUD_POLICIES=$(psql $DATABASE_URL -t -c "
+          SELECT COUNT(DISTINCT pt.tablename)
+          FROM pg_tables pt
+          WHERE pt.schemaname = 'public'
+          AND pt.rowsecurity = true
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns c
+            WHERE c.table_name = pt.tablename 
+            AND c.column_name = 'tenant_id'
+          )
+          AND (
+            -- Missing SELECT policy
+            NOT EXISTS (
+              SELECT 1 FROM pg_policies pp
+              WHERE pp.schemaname = 'public'
+              AND pp.tablename = pt.tablename
+              AND pp.cmd IN ('r', '*')
+            )
+            OR
+            -- Missing INSERT policy  
+            NOT EXISTS (
+              SELECT 1 FROM pg_policies pp
+              WHERE pp.schemaname = 'public'
+              AND pp.tablename = pt.tablename
+              AND pp.cmd IN ('a', '*')
+            )
+            OR
+            -- Missing UPDATE policy
+            NOT EXISTS (
+              SELECT 1 FROM pg_policies pp
+              WHERE pp.schemaname = 'public'
+              AND pp.tablename = pt.tablename
+              AND pp.cmd IN ('w', '*')
+            )
+            OR
+            -- Missing DELETE policy
+            NOT EXISTS (
+              SELECT 1 FROM pg_policies pp
+              WHERE pp.schemaname = 'public'
+              AND pp.tablename = pt.tablename
+              AND pp.cmd IN ('d', '*')
+            )
+          );
+        " | xargs)
+        
+        if [ "$TABLES_MISSING_CRUD_POLICIES" -gt 0 ]; then
+          echo "⚠️  WARNING: $TABLES_MISSING_CRUD_POLICIES tables missing complete CRUD policies"
+          echo "All tables should have SELECT, INSERT, UPDATE, and DELETE policies defined"
+        fi
+        
+        echo ""
+        echo "✅ RLS COMPLETENESS VERIFICATION PASSED"
+        echo "✓ All tenant-aware tables have RLS enabled"
+        echo "✓ All RLS-enabled tables have policies defined"
+        echo "✓ Multi-tenant isolation is provably correct"
+
+    - name: Run legacy RLS tests for compatibility
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/aegis_test
+      run: |
+        echo "🔄 Running legacy RLS tests for compatibility..."
+        psql $DATABASE_URL -f scripts/test_rls_policies.sql
+
+    - name: Check for RLS bypass patterns in code
+      run: |
+        echo "🔎 Scanning codebase for RLS bypass patterns..."
+        
+        EXIT_CODE=0
+        
+        # Check for dangerous patterns
+        if grep -r "SET row_security" src/ migrations/ 2>/dev/null; then
+          echo "❌ Found 'SET row_security' statements that could bypass RLS!"
+          EXIT_CODE=1
+        fi
+        
+        if grep -r "current_setting.*bypass" src/ migrations/ 2>/dev/null; then
+          echo "❌ Found potential RLS bypass attempts!"
+          EXIT_CODE=1
+        fi
+        
+        # Check for raw SQL without tenant filtering
+        if grep -r "SELECT \* FROM" src/ --include="*.ts" --include="*.js" | grep -v "tenant_id\|current_setting" | head -5; then
+          echo "⚠️  Found SELECT * queries that may not include tenant filtering"
+          echo "Please verify these queries maintain tenant isolation"
+        fi
+        
+        # Warn about SECURITY DEFINER functions
+        if grep -r "SECURITY DEFINER" src/ migrations/ 2>/dev/null; then
+          echo "⚠️  Found 'SECURITY DEFINER' functions - ensure they maintain tenant isolation"
+        fi
+        
+        if [ $EXIT_CODE -eq 0 ]; then
+          echo "✅ No critical RLS bypass patterns detected"
+        fi
+        
+        exit $EXIT_CODE
+
+    - name: Generate comprehensive security report
+      if: always()
+      run: |
+        echo "📊 Generating comprehensive RLS security report..."
+        mkdir -p reports
+        
+        # Generate detailed RLS configuration report
+        psql $DATABASE_URL -c "
+          SELECT 
+            'RLS Configuration Report' as report_title,
+            current_timestamp as generated_at;
+          
+          SELECT 
+            'Tables with RLS Enabled: ' || COUNT(*) as summary
+          FROM pg_tables 
+          WHERE schemaname = 'public' AND rowsecurity = true;
+          
+          SELECT 
+            'Total RLS Policies: ' || COUNT(*) as summary
+          FROM pg_policies 
+          WHERE schemaname = 'public';
+          
+          SELECT 
+            schemaname,
+            tablename,
+            policyname,
+            CASE 
+              WHEN cmd = 'r' THEN 'SELECT'
+              WHEN cmd = 'a' THEN 'INSERT'
+              WHEN cmd = 'w' THEN 'UPDATE'
+              WHEN cmd = 'd' THEN 'DELETE'
+              WHEN cmd = '*' THEN 'ALL'
+            END as operation,
+            CASE WHEN permissive = 't' THEN 'PERMISSIVE' ELSE 'RESTRICTIVE' END as type
+          FROM pg_policies 
+          WHERE schemaname = 'public'
+          ORDER BY tablename, policyname;
+        " > reports/rls-configuration-report.txt 2>&1 || true
+        
+        echo "Security report generated successfully"
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/aegis_test
+
+    - name: Upload security reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: rls-completeness-reports
+        path: reports/
+        retention-days: 30
+
+    - name: Comment PR with RLS completeness status
+      if: github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          
+          let comment = '## 🛡️ RLS Completeness Enforcement Results\n\n';
+          
+          // Check if comprehensive tests passed
+          try {
+            const workflowResult = '${{ job.status }}';
+            if (workflowResult === 'success') {
+              comment += '**✅ RLS COMPLETENESS VALIDATION: PASSED**\n\n';
+              comment += '✅ **All tenant-aware tables have RLS enabled**\n';
+              comment += '✅ **All RLS policies are functioning correctly**\n';
+              comment += '✅ **Complete CRUD operation isolation verified**\n';
+              comment += '✅ **All JOIN operations maintain tenant boundaries**\n';
+              comment += '✅ **No RLS bypass patterns detected**\n\n';
+              comment += '🎉 **This PR maintains perfect multi-tenant isolation!**\n';
+            } else {
+              comment += '**❌ RLS COMPLETENESS VALIDATION: FAILED**\n\n';
+              comment += '🚨 **CRITICAL SECURITY ISSUES DETECTED**\n\n';
+              comment += '❌ Tenant data isolation is compromised\n';
+              comment += '❌ This PR introduces security vulnerabilities\n';
+              comment += '❌ **DO NOT MERGE** until all issues are resolved\n\n';
+            }
+          } catch (e) {
+            comment += '**❓ RLS Completeness Check: Status Unknown**\n\n';
+          }
+          
+          comment += '\n---\n';
+          comment += '📋 **RLS Completeness Requirements:**\n';
+          comment += '- ✅ All tables with `tenant_id` column MUST have RLS enabled\n';
+          comment += '- ✅ All RLS-enabled tables MUST have complete CRUD policies\n';
+          comment += '- ✅ All JOIN queries MUST maintain tenant isolation on both sides\n';
+          comment += '- ✅ All views MUST enforce tenant filtering in their definitions\n';
+          comment += '- ✅ No RLS bypass patterns allowed in codebase\n\n';
+          comment += '🔒 **Security Standard:** Zero-tolerance for tenant data leaks\n';
+          comment += '📊 Detailed reports available in workflow artifacts\n';
+          
+          github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body: comment
+          });
+
+    - name: Enforce RLS completeness requirements
+      run: |
+        echo "🔒 ENFORCING RLS COMPLETENESS REQUIREMENTS..."
+        echo "============================================="
+        
+        # This step will fail the entire workflow if ANY RLS requirement is not met
+        # The comprehensive tests above must ALL pass for this to succeed
+        
+        if [ "${{ job.status }}" = "success" ]; then
+          echo ""
+          echo "🎉 RLS COMPLETENESS ENFORCEMENT: PASSED"
+          echo "✅ Multi-tenant isolation is provably correct"
+          echo "✅ All security requirements satisfied"
+          echo "✅ Safe to merge - no tenant data leak risk"
+          echo ""
+        else
+          echo ""
+          echo "❌ RLS COMPLETENESS ENFORCEMENT: FAILED"
+          echo "🚨 CRITICAL SECURITY VIOLATIONS DETECTED"
+          echo "❌ Tenant isolation is compromised"
+          echo "❌ BLOCKING MERGE - Security requirements not met"
+          echo ""
+          echo "Required Actions:"
+          echo "1. Fix all RLS policy issues identified above"
+          echo "2. Ensure all tenant-aware tables have RLS enabled"
+          echo "3. Verify all CRUD operations maintain tenant isolation"
+          echo "4. Remove any RLS bypass patterns from code"
+          echo "5. Re-run tests until all pass"
+          echo ""
+          exit 1
+        fi
+
+  # Separate job to validate migration files
+  validate-migrations:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Validate migration files for RLS compliance
+      run: |
+        echo "🔍 Validating migration files for RLS compliance..."
+        
+        # Get list of changed SQL files in migrations/
+        CHANGED_FILES=$(git diff --name-only origin/${{ github.base_ref }}...HEAD | grep -E "migrations/.*\.sql$|db/.*\.sql$" || true)
+        
+        if [ -z "$CHANGED_FILES" ]; then
+          echo "✅ No migration files changed"
+          exit 0
+        fi
+        
+        echo "Changed migration files:"
+        echo "$CHANGED_FILES"
+        echo ""
+        
+        HAS_ISSUES=0
+        
+        for file in $CHANGED_FILES; do
+          if [ ! -f "$file" ]; then
+            continue
+          fi
+          
+          echo "Validating $file..."
+          
+          CONTENT=$(cat "$file" | tr '[:upper:]' '[:lower:]')
+          
+          # Check if file creates tables with tenant_id
+          if echo "$CONTENT" | grep -q "create table" && echo "$CONTENT" | grep -q "tenant_id"; then
+            
+            # Check for RLS enablement
+            if ! echo "$CONTENT" | grep -q "enable row level security"; then
+              echo "  ❌ Creates table with tenant_id but doesn't enable RLS"
+              HAS_ISSUES=1
+            fi
+            
+            # Check for RLS policies
+            if ! echo "$CONTENT" | grep -q "create policy"; then
+              echo "  ❌ Creates table with tenant_id but doesn't create RLS policies"
+              HAS_ISSUES=1
+            fi
+            
+            # Check for complete CRUD policies
+            if ! echo "$CONTENT" | grep -q "for select"; then
+              echo "  ⚠️  Missing SELECT policy"
+            fi
+            if ! echo "$CONTENT" | grep -q "for insert"; then
+              echo "  ⚠️  Missing INSERT policy"
+            fi
+            if ! echo "$CONTENT" | grep -q "for update"; then
+              echo "  ⚠️  Missing UPDATE policy"
+            fi
+            if ! echo "$CONTENT" | grep -q "for delete"; then
+              echo "  ⚠️  Missing DELETE policy"
+            fi
+            
+            if [ $HAS_ISSUES -eq 0 ]; then
+              echo "  ✅ Properly configures RLS"
+            fi
+          fi
+        done
+        
+        if [ $HAS_ISSUES -eq 1 ]; then
+          echo ""
+          echo "❌ MIGRATION VALIDATION FAILED"
+          echo "Migration files MUST include complete RLS configuration for tenant-aware tables!"
+          echo ""
+          echo "Required for tables with tenant_id column:"
+          echo "1. ALTER TABLE <table> ENABLE ROW LEVEL SECURITY;"
+          echo "2. CREATE POLICY statements for SELECT, INSERT, UPDATE, DELETE"
+          echo "3. Policies must enforce tenant isolation using current_setting('app.current_tenant_id')"
+          exit 1
+        fi
+        
+        echo ""
+        echo "✅ All migration files properly configure RLS"

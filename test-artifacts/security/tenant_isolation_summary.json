@@ -1,0 +1,9 @@
+{
+  "testedTenants": [
+    "tenant-a",
+    "tenant-b",
+    "tenant-c"
+  ],
+  "isolationTests": "completed",
+  "timestamp": "2025-10-23T01:02:22.886Z"
+}

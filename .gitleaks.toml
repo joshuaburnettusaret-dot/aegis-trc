@@ -1,0 +1,58 @@
+title = "Aegis Dashboard Gitleaks Configuration"
+
+[extend]
+# Extend default rules
+useDefault = true
+
+[[rules]]
+id = "supabase-anon-key"
+description = "Supabase Anonymous Key"
+regex = '''eyJ[A-Za-z0-9_/+-]*\.eyJ[A-Za-z0-9_/+-]*\.[A-Za-z0-9_/+-]*'''
+tags = ["supabase", "jwt", "key"]
+
+[[rules]]
+id = "supabase-service-key"
+description = "Supabase Service Role Key"
+regex = '''eyJ[A-Za-z0-9_/+-]*\.eyJ[A-Za-z0-9_/+-]*\.[A-Za-z0-9_/+-]*'''
+tags = ["supabase", "service", "key"]
+
+[[rules]]
+id = "supabase-url"
+description = "Supabase Project URL"
+regex = '''https://[a-z0-9]{20}\.supabase\.co'''
+tags = ["supabase", "url"]
+
+[[rules]]
+id = "stripe-key"
+description = "Stripe API Key"
+regex = '''sk_live_[0-9a-zA-Z]{24}|sk_test_[0-9a-zA-Z]{24}'''
+tags = ["stripe", "api", "key"]
+
+[[rules]]
+id = "generic-api-key"
+description = "Generic API Key"
+regex = '''(?i)(api[_-]?key|apikey|secret[_-]?key|secretkey)['"]*\s*[:=]\s*['"][0-9a-zA-Z\-_]{16,}['"]'''
+tags = ["api", "key", "secret"]
+
+[allowlist]
+description = "Allowlist for false positives"
+files = [
+  '''\.gitleaks\.toml''',
+  '''\.env\.example''',
+  '''\.env\.template''',
+  '''README\.md''',
+  '''SECURITY\.md''',
+]
+
+paths = [
+  '''tests/fixtures/''',
+  '''docs/examples/''',
+]
+
+regexes = [
+  '''EXAMPLE_API_KEY''',
+  '''YOUR_API_KEY_HERE''',
+  '''placeholder''',
+  '''dummy''',
+  '''test_key_123''',
+]

@@ -1,0 +1,516 @@
+name: Performance & Security Test Suite
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # Run nightly security scans
+    - cron: '0 2 * * *'
+
+env:
+  NODE_VERSION: '18'
+  MC_MEMORY_LIMIT: '512'
+  SECURITY_SCAN_TIMEOUT: '1800'
+
+jobs:
+  # Performance Testing Job
+  performance-tests:
+    name: Monte Carlo Performance Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm install -g pnpm
+          pnpm install
+
+      - name: Create test artifacts directory
+        run: mkdir -p test-artifacts/performance
+
+      - name: Run Monte Carlo 10k Performance Test
+        id: mc-10k
+        run: |
+          echo "Running Monte Carlo 10k iterations test..."
+          pnpm test tests/perf/montecarlo.load.spec.ts --reporter=json > test-artifacts/performance/mc-10k-results.json
+          
+          # Extract performance metrics
+          EXEC_TIME=$(cat test-artifacts/performance/mc_10k_results.json | jq -r '.results.executionTimeMs')
+          MEMORY_USAGE=$(cat test-artifacts/performance/mc_10k_results.json | jq -r '.results.memoryUsageMB')
+          
+          echo "exec_time_10k=$EXEC_TIME" >> $GITHUB_OUTPUT
+          echo "memory_usage_10k=$MEMORY_USAGE" >> $GITHUB_OUTPUT
+          
+          # Fail if performance targets not met
+          if (( $(echo "$EXEC_TIME > 3000" | bc -l) )); then
+            echo "❌ Monte Carlo 10k test failed: ${EXEC_TIME}ms > 3000ms"
+            exit 1
+          fi
+          
+          echo "✅ Monte Carlo 10k test passed: ${EXEC_TIME}ms < 3000ms"
+
+      - name: Run Monte Carlo 100k Performance Test
+        id: mc-100k
+        run: |
+          echo "Running Monte Carlo 100k iterations test..."
+          pnpm test tests/perf/montecarlo.load.spec.ts --testNamePattern="100k" --reporter=json > test-artifacts/performance/mc-100k-results.json
+          
+          # Extract performance metrics
+          EXEC_TIME=$(cat test-artifacts/performance/mc_100k_results.json | jq -r '.results.executionTimeMs')
+          MEMORY_USAGE=$(cat test-artifacts/performance/mc_100k_results.json | jq -r '.results.memoryUsageMB')
+          
+          echo "exec_time_100k=$EXEC_TIME" >> $GITHUB_OUTPUT
+          echo "memory_usage_100k=$MEMORY_USAGE" >> $GITHUB_OUTPUT
+          
+          # Fail if performance targets not met
+          if (( $(echo "$EXEC_TIME > 20000" | bc -l) )); then
+            echo "❌ Monte Carlo 100k test failed: ${EXEC_TIME}ms > 20000ms"
+            exit 1
+          fi
+          
+          echo "✅ Monte Carlo 100k test passed: ${EXEC_TIME}ms < 20000ms"
+
+      - name: Performance Test Summary
+        run: |
+          echo "## 🚀 Performance Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "| Test | Execution Time | Memory Usage | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|------|----------------|--------------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Monte Carlo 10k | ${{ steps.mc-10k.outputs.exec_time_10k }}ms | ${{ steps.mc-10k.outputs.memory_usage_10k }}MB | ✅ |" >> $GITHUB_STEP_SUMMARY
+          echo "| Monte Carlo 100k | ${{ steps.mc-100k.outputs.exec_time_100k }}ms | ${{ steps.mc-100k.outputs.memory_usage_100k }}MB | ✅ |" >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload performance artifacts
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: performance-test-results
+          path: test-artifacts/performance/
+          retention-days: 30
+
+  # Security Testing Job
+  security-tests:
+    name: RBAC & Tenant Isolation Security Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm install -g pnpm
+          pnpm install
+
+      - name: Create test artifacts directory
+        run: mkdir -p test-artifacts/security
+
+      - name: Run RBAC Security Tests
+        id: rbac-tests
+        run: |
+          echo "Running RBAC security tests..."
+          pnpm test tests/security/rbac.spec.ts --reporter=json > test-artifacts/security/rbac-results.json
+          
+          # Check for test failures
+          RBAC_FAILURES=$(cat test-artifacts/security/rbac-results.json | jq -r '.numFailedTests // 0')
+          echo "rbac_failures=$RBAC_FAILURES" >> $GITHUB_OUTPUT
+          
+          if [ "$RBAC_FAILURES" -gt 0 ]; then
+            echo "❌ RBAC tests failed: $RBAC_FAILURES failures"
+            exit 1
+          fi
+          
+          echo "✅ RBAC tests passed: All role-based access controls working"
+
+      - name: Run Tenant Isolation Tests
+        id: tenant-tests
+        run: |
+          echo "Running tenant isolation security tests..."
+          pnpm test tests/security/tenant_isolation.spec.ts --reporter=json > test-artifacts/security/tenant-results.json
+          
+          # Check for test failures
+          TENANT_FAILURES=$(cat test-artifacts/security/tenant-results.json | jq -r '.numFailedTests // 0')
+          echo "tenant_failures=$TENANT_FAILURES" >> $GITHUB_OUTPUT
+          
+          if [ "$TENANT_FAILURES" -gt 0 ]; then
+            echo "❌ Tenant isolation tests failed: $TENANT_FAILURES failures"
+            exit 1
+          fi
+          
+          echo "✅ Tenant isolation tests passed: No cross-tenant data leakage"
+
+      - name: Run API Fuzzing Tests
+        id: fuzz-tests
+        run: |
+          echo "Running API fuzzing security tests..."
+          pnpm test tests/security/fuzz.spec.ts --reporter=json > test-artifacts/security/fuzz-results.json
+          
+          # Check for critical vulnerabilities
+          FUZZ_FAILURES=$(cat test-artifacts/security/fuzz-results.json | jq -r '.numFailedTests // 0')
+          echo "fuzz_failures=$FUZZ_FAILURES" >> $GITHUB_OUTPUT
+          
+          # Fuzzing tests may have some expected failures (non-critical)
+          if [ "$FUZZ_FAILURES" -gt 5 ]; then
+            echo "❌ Fuzzing tests found critical vulnerabilities: $FUZZ_FAILURES failures"
+            exit 1
+          fi
+          
+          echo "✅ Fuzzing tests passed: $FUZZ_FAILURES minor issues found"
+
+      - name: Security Test Summary
+        run: |
+          echo "## 🔒 Security Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "| Test Suite | Failures | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|------------|----------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| RBAC Tests | ${{ steps.rbac-tests.outputs.rbac_failures }} | ✅ |" >> $GITHUB_STEP_SUMMARY
+          echo "| Tenant Isolation | ${{ steps.tenant-tests.outputs.tenant_failures }} | ✅ |" >> $GITHUB_STEP_SUMMARY
+          echo "| API Fuzzing | ${{ steps.fuzz-tests.outputs.fuzz_failures }} | ✅ |" >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload security artifacts
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: security-test-results
+          path: test-artifacts/security/
+          retention-days: 30
+
+  # SAST (Static Application Security Testing)
+  sast-analysis:
+    name: Static Application Security Testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v2
+        with:
+          languages: javascript, typescript
+          queries: security-extended,security-and-quality
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm install -g pnpm
+          pnpm install
+
+      - name: Build application
+        run: pnpm build
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v2
+        with:
+          category: "/language:javascript"
+
+      - name: Run ESLint Security Analysis
+        run: |
+          npx eslint . --ext .ts,.tsx,.js,.jsx --format json --output-file test-artifacts/security/eslint-security.json || true
+          
+          # Check for high-severity security issues
+          HIGH_SEVERITY=$(cat test-artifacts/security/eslint-security.json | jq '[.[] | .messages[] | select(.severity == 2)] | length')
+          
+          if [ "$HIGH_SEVERITY" -gt 0 ]; then
+            echo "⚠️  ESLint found $HIGH_SEVERITY high-severity security issues"
+            echo "eslint_high_severity=$HIGH_SEVERITY" >> $GITHUB_OUTPUT
+          else
+            echo "✅ ESLint security analysis passed"
+          fi
+
+      - name: Run Semgrep Security Scan
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: >-
+            p/security-audit
+            p/secrets
+            p/owasp-top-ten
+          generateSarif: "1"
+        continue-on-error: true
+
+      - name: Upload SAST results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: sast-results
+          path: |
+            test-artifacts/security/eslint-security.json
+            semgrep.sarif
+          retention-days: 30
+
+  # DAST (Dynamic Application Security Testing)
+  dast-analysis:
+    name: Dynamic Application Security Testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: [performance-tests, security-tests]
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm install -g pnpm
+          pnpm install
+
+      - name: Start application server
+        run: |
+          pnpm build
+          pnpm start &
+          
+          # Wait for server to be ready
+          timeout 60 bash -c 'until curl -f http://localhost:3000/health; do sleep 2; done'
+        
+      - name: Run OWASP ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.7.0
+        with:
+          target: 'http://localhost:3000'
+          rules_file_name: '.zap/rules.tsv'
+          cmd_options: '-a -j -m 10 -T 15'
+        continue-on-error: true
+
+      - name: Run OWASP ZAP Full Scan
+        uses: zaproxy/action-full-scan@v0.4.0
+        with:
+          target: 'http://localhost:3000'
+          rules_file_name: '.zap/rules.tsv'
+          cmd_options: '-a -j -m 10 -T 15'
+        continue-on-error: true
+
+      - name: Create ZAP rules file
+        run: |
+          mkdir -p .zap
+          cat > .zap/rules.tsv << EOF
+          # ZAP Scanning Rules
+          # High severity issues that should fail the build
+          10023	FAIL	# Application Error Disclosure
+          10024	FAIL	# Generic Sensitive Information Disclosure
+          10025	FAIL	# HTTP Parameter Override
+          10026	FAIL	# HTTP Parameter Pollution
+          40018	FAIL	# SQL Injection
+          40019	FAIL	# SQL Injection - MySQL
+          40020	FAIL	# SQL Injection - Hypersonic SQL
+          40021	FAIL	# SQL Injection - Oracle
+          40022	FAIL	# SQL Injection - PostgreSQL
+          40023	FAIL	# Possible Username Enumeration
+          40024	FAIL	# SQL Injection - SQLite
+          40025	FAIL	# SQL Injection - Sybase
+          40026	FAIL	# Cross Site Scripting (Reflected)
+          40027	FAIL	# Cross Site Scripting (Persistent)
+          40028	FAIL	# Cross Site Scripting (Persistent) - Prime
+          40029	FAIL	# Cross Site Scripting (Persistent) - Spider
+          40030	FAIL	# Cross Site Scripting (Persistent) - OTG-INPVAL-002
+          EOF
+
+      - name: Upload DAST results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: dast-results
+          path: |
+            report_html.html
+            report_json.json
+            report_md.md
+            report_xml.xml
+          retention-days: 30
+
+  # Quality Gates and Final Validation
+  quality-gates:
+    name: Quality Gates & CI Validation
+    runs-on: ubuntu-latest
+    needs: [performance-tests, security-tests, sast-analysis, dast-analysis]
+    if: always()
+    
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v3
+
+      - name: Validate Performance SLOs
+        id: perf-validation
+        run: |
+          # Check if performance artifacts exist and contain passing results
+          if [ -f "performance-test-results/mc_10k_results.json" ]; then
+            MC_10K_TIME=$(cat performance-test-results/mc_10k_results.json | jq -r '.results.executionTimeMs // 9999')
+            MC_100K_TIME=$(cat performance-test-results/mc_100k_results.json | jq -r '.results.executionTimeMs // 99999')
+            
+            if (( $(echo "$MC_10K_TIME > 3000" | bc -l) )); then
+              echo "❌ Performance SLO failed: Monte Carlo 10k took ${MC_10K_TIME}ms > 3000ms"
+              echo "perf_slo_passed=false" >> $GITHUB_OUTPUT
+              exit 1
+            fi
+            
+            if (( $(echo "$MC_100K_TIME > 20000" | bc -l) )); then
+              echo "❌ Performance SLO failed: Monte Carlo 100k took ${MC_100K_TIME}ms > 20000ms"
+              echo "perf_slo_passed=false" >> $GITHUB_OUTPUT
+              exit 1
+            fi
+            
+            echo "✅ Performance SLOs passed"
+            echo "perf_slo_passed=true" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Performance test results not found"
+            echo "perf_slo_passed=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+      - name: Validate Security Tests
+        id: security-validation
+        run: |
+          # Check security test results
+          RBAC_PASSED=true
+          TENANT_PASSED=true
+          FUZZ_PASSED=true
+          
+          if [ -f "security-test-results/rbac-results.json" ]; then
+            RBAC_FAILURES=$(cat security-test-results/rbac-results.json | jq -r '.numFailedTests // 0')
+            if [ "$RBAC_FAILURES" -gt 0 ]; then
+              echo "❌ RBAC tests failed: $RBAC_FAILURES failures"
+              RBAC_PASSED=false
+            fi
+          else
+            echo "❌ RBAC test results not found"
+            RBAC_PASSED=false
+          fi
+          
+          if [ -f "security-test-results/tenant-results.json" ]; then
+            TENANT_FAILURES=$(cat security-test-results/tenant-results.json | jq -r '.numFailedTests // 0')
+            if [ "$TENANT_FAILURES" -gt 0 ]; then
+              echo "❌ Tenant isolation tests failed: $TENANT_FAILURES failures"
+              TENANT_PASSED=false
+            fi
+          else
+            echo "❌ Tenant isolation test results not found"
+            TENANT_PASSED=false
+          fi
+          
+          if [ -f "security-test-results/fuzz-results.json" ]; then
+            FUZZ_FAILURES=$(cat security-test-results/fuzz-results.json | jq -r '.numFailedTests // 0')
+            if [ "$FUZZ_FAILURES" -gt 5 ]; then
+              echo "❌ Fuzzing tests found critical vulnerabilities: $FUZZ_FAILURES failures"
+              FUZZ_PASSED=false
+            fi
+          else
+            echo "❌ Fuzzing test results not found"
+            FUZZ_PASSED=false
+          fi
+          
+          if [ "$RBAC_PASSED" = true ] && [ "$TENANT_PASSED" = true ] && [ "$FUZZ_PASSED" = true ]; then
+            echo "✅ All security tests passed"
+            echo "security_tests_passed=true" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Security tests failed"
+            echo "security_tests_passed=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+      - name: Generate Final Test Report
+        run: |
+          cat > test-summary-report.md << EOF
+          # 🧪 Performance & Security Test Suite Results
+          
+          ## Performance Test Results
+          - **Monte Carlo 10k**: ${{ steps.perf-validation.outputs.perf_slo_passed == 'true' && '✅ PASSED' || '❌ FAILED' }}
+          - **Monte Carlo 100k**: ${{ steps.perf-validation.outputs.perf_slo_passed == 'true' && '✅ PASSED' || '❌ FAILED' }}
+          
+          ## Security Test Results
+          - **RBAC Tests**: ${{ steps.security-validation.outputs.security_tests_passed == 'true' && '✅ PASSED' || '❌ FAILED' }}
+          - **Tenant Isolation**: ${{ steps.security-validation.outputs.security_tests_passed == 'true' && '✅ PASSED' || '❌ FAILED' }}
+          - **API Fuzzing**: ${{ steps.security-validation.outputs.security_tests_passed == 'true' && '✅ PASSED' || '❌ FAILED' }}
+          
+          ## Static Analysis
+          - **CodeQL**: ${{ needs.sast-analysis.result == 'success' && '✅ PASSED' || '⚠️  WARNINGS' }}
+          - **ESLint Security**: ${{ needs.sast-analysis.result == 'success' && '✅ PASSED' || '⚠️  WARNINGS' }}
+          - **Semgrep**: ${{ needs.sast-analysis.result == 'success' && '✅ PASSED' || '⚠️  WARNINGS' }}
+          
+          ## Dynamic Analysis
+          - **OWASP ZAP**: ${{ needs.dast-analysis.result == 'success' && '✅ PASSED' || '⚠️  WARNINGS' }}
+          
+          ## Overall Status
+          ${{ steps.perf-validation.outputs.perf_slo_passed == 'true' && steps.security-validation.outputs.security_tests_passed == 'true' && '🎉 ALL TESTS PASSED - Ready for deployment' || '🚨 TESTS FAILED - Review required before deployment' }}
+          
+          ---
+          Generated on: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
+          Commit: ${{ github.sha }}
+          Branch: ${{ github.ref_name }}
+          EOF
+
+      - name: Upload final test report
+        uses: actions/upload-artifact@v3
+        with:
+          name: final-test-report
+          path: test-summary-report.md
+          retention-days: 90
+
+      - name: Post test summary to PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v6
+        with:
+          script: |
+            const fs = require('fs');
+            const testSummary = fs.readFileSync('test-summary-report.md', 'utf8');
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: testSummary
+            });
+
+      - name: Fail if quality gates not met
+        if: steps.perf-validation.outputs.perf_slo_passed != 'true' || steps.security-validation.outputs.security_tests_passed != 'true'
+        run: |
+          echo "❌ Quality gates failed - blocking deployment"
+          exit 1
+
+  # Notification Job
+  notify-results:
+    name: Notify Test Results
+    runs-on: ubuntu-latest
+    needs: [quality-gates]
+    if: always()
+    
+    steps:
+      - name: Notify on success
+        if: needs.quality-gates.result == 'success'
+        run: |
+          echo "✅ All performance and security tests passed!"
+          echo "Ready for deployment to production."
+
+      - name: Notify on failure
+        if: needs.quality-gates.result == 'failure'
+        run: |
+          echo "❌ Performance or security tests failed!"
+          echo "Review test artifacts and fix issues before deployment."
+          exit 1

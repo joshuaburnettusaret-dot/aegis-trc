@@ -1,0 +1,122 @@
+name: Security Scan
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    name: Secret Scanning
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # Fetch full history for better secret detection
+    
+    - name: Run TruffleHog OSS
+      uses: trufflesecurity/trufflehog@main
+      with:
+        path: ./
+        base: main
+        head: HEAD
+        extra_args: --debug --only-verified
+    
+    - name: Run Gitleaks
+      uses: gitleaks/gitleaks-action@v2
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }} # Only required for Gitleaks Enterprise
+    
+    - name: Check for hardcoded Supabase keys
+      run: |
+        echo "Checking for hardcoded Supabase keys..."
+        
+        # Check for Supabase URLs and keys in code
+        if grep -r "supabase\.co" --include="*.ts" --include="*.tsx" --include="*.js" --include="*.jsx" . ; then
+          echo "❌ Found hardcoded Supabase URLs in code files"
+          exit 1
+        fi
+        
+        if grep -r "eyJ.*\..*\." --include="*.ts" --include="*.tsx" --include="*.js" --include="*.jsx" . ; then
+          echo "❌ Found potential JWT tokens in code files"
+          exit 1
+        fi
+        
+        # Check for service role key patterns
+        if grep -r "service_role" --include="*.ts" --include="*.tsx" --include="*.js" --include="*.jsx" . ; then
+          echo "❌ Found potential service role references in code files"
+          exit 1
+        fi
+        
+        echo "✅ No hardcoded Supabase credentials detected"
+    
+    - name: Validate secrets management usage
+      run: |
+        echo "Validating proper secrets management usage..."
+        
+        # Check that secure supabase client is being used
+        if ! grep -r "supabase-secure" --include="*.ts" --include="*.tsx" src/ ; then
+          echo "⚠️  Warning: No usage of secure Supabase client found"
+        fi
+        
+        # Check for deprecated supabase.ts usage
+        if grep -r "from.*supabase\.ts" --include="*.ts" --include="*.tsx" src/ ; then
+          echo "❌ Found usage of deprecated supabase.ts file"
+          exit 1
+        fi
+        
+        echo "✅ Secrets management validation passed"
+
+  dependency-scan:
+    runs-on: ubuntu-latest
+    name: Dependency Security Scan
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+    
+    - name: Install dependencies
+      run: npm ci
+    
+    - name: Run npm audit
+      run: npm audit --audit-level=moderate
+    
+    - name: Run Snyk security scan
+      uses: snyk/actions/node@master
+      continue-on-error: true
+      env:
+        SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      with:
+        args: --severity-threshold=medium
+
+  key-rotation-check:
+    runs-on: ubuntu-latest
+    name: Key Rotation Validation
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+    
+    - name: Install dependencies
+      run: npm ci
+    
+    - name: Run key rotation tests
+      run: npm run test tests/security/key-rotation.test.ts
+      env:
+        NODE_ENV: test

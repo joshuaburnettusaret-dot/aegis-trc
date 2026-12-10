@@ -1,0 +1,22 @@
+[
+  {
+    "payload": "{\"key\": }",
+    "status": 400
+  },
+  {
+    "payload": "{\"key\": \"value\",}",
+    "status": 400
+  },
+  {
+    "payload": "{key: \"value\"}",
+    "status": 400
+  },
+  {
+    "payload": "{\"key\": \"value\" \"key2\": \"value2\"}",
+    "status": 400
+  },
+  {
+    "payload": "{\"key\": \"\u0000\"}",
+    "status": 400
+  }
+]

@@ -1,0 +1,28 @@
+{
+  "projectRef": "your-supabase-project-ref",
+  "managementApiKey": "${SUPABASE_MANAGEMENT_API_KEY}",
+  "vaultProvider": "hashicorp",
+  "vaultConfig": {
+    "url": "${VAULT_URL}",
+    "token": "${VAULT_TOKEN}",
+    "region": "${AWS_REGION}",
+    "accessKeyId": "${AWS_ACCESS_KEY_ID}",
+    "secretAccessKey": "${AWS_SECRET_ACCESS_KEY}"
+  },
+  "notificationWebhook": "${NOTIFICATION_WEBHOOK}",
+  "rotationSchedule": {
+    "enabled": true,
+    "intervalDays": 30,
+    "timezone": "UTC"
+  },
+  "backup": {
+    "enabled": true,
+    "retentionDays": 90,
+    "encryptBackups": true
+  },
+  "monitoring": {
+    "enabled": true,
+    "alertOnFailure": true,
+    "healthCheckUrl": "https://your-monitoring-endpoint.com/health"
+  }
+}

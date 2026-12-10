@@ -1,0 +1,23 @@
+[
+  {
+    "payloadSize": 1000011,
+    "status": 200,
+    "responseTime": 17
+  },
+  {
+    "payloadSize": 10000000,
+    "status": 413,
+    "responseTime": 108,
+    "error": "Payload too large"
+  },
+  {
+    "payloadSize": 499999,
+    "status": 200,
+    "responseTime": 8
+  },
+  {
+    "payloadSize": 1600001,
+    "status": 200,
+    "responseTime": 28
+  }
+]

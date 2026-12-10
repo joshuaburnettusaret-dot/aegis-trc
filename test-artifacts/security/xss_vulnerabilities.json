@@ -1,0 +1,7 @@
+[
+  {
+    "payload": "javascript:alert('XSS')",
+    "sanitized": "javascript:alert(&#x27;XSS&#x27;)",
+    "endpoint": "/api/user/profile"
+  }
+]
