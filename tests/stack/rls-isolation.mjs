@@ -231,6 +231,47 @@ check('viewer cannot run cost estimates', veraCost.status === 403, String(veraCo
 const bobCost = await api('/v1/cost-runs', bob.token, { estimate_id: est?.id, iterations: 2000 });
 check('outsider cannot run cost estimates', bobCost.status === 404, String(bobCost.status));
 
+// Telemetry -> automatic business risk
+// Test fixture rate dated 2000-01-01 so any real ECB rate (newer) always wins; needed where the ECB is unreachable.
+await admin.from('fx_rates').upsert({ rate_date: '2000-01-01', base: 'EUR', quote: 'USD', rate: 1.1, source: 'stack-test fixture (not a real rate)' },
+  { onConflict: 'rate_date,base,quote' });
+const now = new Date().toISOString();
+const vulnBatch = { kind: 'vulnerability', entity_id: ent?.id, source_system: 'Stack scanner', records: [
+  { finding_id: 'S-1', asset_ref: 'srv-legacy-1', asset_name: 'Legacy server', cve: 'CVE-2024-6387', cvss: 8.1, exploit_available: true, observed_at: now },
+  { finding_id: 'S-2', asset_ref: 'srv-legacy-1', native_severity: 'Medium', observed_at: now },
+] };
+const ing1 = await api('/v1/ingest', ana.token, vulnBatch);
+check('analyst imports scanner findings', ing1.status === 201 && ing1.json?.events === 2 && ing1.json?.assets_created === 1,
+  `${ing1.status} ${JSON.stringify(ing1.json)?.slice(0, 200)}`);
+check('import recalculates risk', !!ing1.json?.risk && Number(ing1.json.risk.mean) > 0);
+const ing2 = await api('/v1/ingest', ana.token, vulnBatch);
+check('re-import is idempotent', ing2.json?.events === 0 && ing2.json?.duplicates === 2, JSON.stringify(ing2.json)?.slice(0, 200));
+const det = await api('/v1/ingest', ana.token, { kind: 'detection', entity_id: ent?.id, source_system: 'Stack EDR', records: [
+  { alert_id: 'D-1', asset_ref: 'srv-legacy-1', threat_signature: 'sig-a', native_severity: 'High', detected_at: now },
+  { alert_id: 'D-2', asset_ref: 'srv-legacy-1', threat_signature: 'sig-a', native_severity: 'Critical', detected_at: now },
+  { alert_id: 'D-3', asset_ref: 'srv-legacy-1', threat_signature: 'sig-b', native_severity: 'Low', detected_at: now },
+] });
+check('detections dedup and route low severity to monitoring', det.json?.events === 2 && det.json?.duplicates === 1 && det.json?.monitoring_only === 1,
+  JSON.stringify(det.json)?.slice(0, 200));
+const { data: fnd } = await vera.client.from('findings').select('cve,canonical_tier,control_outcome').eq('tenant_id', tA);
+check('findings mapped by crosswalk', (fnd ?? []).some((f) => f.cve === 'CVE-2024-6387' && f.canonical_tier === 'High' && f.control_outcome === 'failed'));
+const { data: bobFnd } = await bob.client.from('findings').select('id').eq('tenant_id', tA);
+check("bob cannot read alice's findings", (bobFnd ?? []).length === 0);
+const veraIng = await api('/v1/ingest', vera.token, vulnBatch);
+check('viewer cannot import telemetry', veraIng.status === 403, String(veraIng.status));
+const bobIng = await api('/v1/ingest', bob.token, vulnBatch);
+check('outsider cannot import into another tenant', bobIng.status === 404, String(bobIng.status));
+const rr = await api('/v1/risk-runs', ana.token, { tenant_id: tA });
+check('analyst recalculates risk register', rr.status === 201 && rr.json?.results?.assets?.some((x) => x.reductionIfRemediated > 0),
+  `${rr.status} ${JSON.stringify(rr.json)?.slice(0, 160)}`);
+const { data: veraRisk } = await vera.client.from('risk_runs').select('id').eq('tenant_id', tA);
+check('viewer reads risk register', (veraRisk ?? []).length >= 2);
+const { data: bobRisk } = await bob.client.from('risk_runs').select('id').eq('tenant_id', tA);
+check("bob cannot read alice's risk register", (bobRisk ?? []).length === 0);
+const { error: secretRead } = await alice.client.from('connector_secrets').select('*');
+check('connector secrets are not readable by users', !!secretRead);
+await admin.from('fx_rates').delete().eq('rate_date', '2000-01-01').like('source', 'stack-test fixture%');
+
 // Anonymous
 const { data: anonData } = await anon.from('assets').select('id');
 check('anonymous sees nothing', (anonData ?? []).length === 0);

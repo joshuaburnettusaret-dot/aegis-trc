@@ -11,6 +11,8 @@ import { AssetInventory } from '@/components/crq/AssetInventory';
 import { EventsView, EventsTable } from '@/components/crq/EventsView';
 import { MembersPanel } from '@/components/crq/MembersPanel';
 import { AuditLogView } from '@/components/crq/AuditLogView';
+import { RiskRegister } from '@/components/crq/RiskRegister';
+import { useLatestRiskRun } from '@/hooks/useRiskRegister';
 import { CostingWorkspace } from '@/components/crq/CostingWorkspace';
 import { ScenarioWorkspace } from '@/components/crq/ScenarioWorkspace';
 import { OrganisationSettings, CurrencyApprovals } from '@/components/crq/OrganisationSettings';
@@ -36,6 +38,7 @@ export default function Dashboard() {
   const assets = useAssets();
   const events = useEvents();
   const runs = useSimulationRuns(1);
+  const risk = useLatestRiskRun();
 
   const metrics = useMemo(() => {
     const since = Date.now() - 30 * 24 * 3600 * 1000;
@@ -88,17 +91,20 @@ export default function Dashboard() {
             value={String(metrics.entities)} note="Organisations assessed" />
           <Kpi title="Assets" icon={<Database className="h-4 w-4 text-blue-400" />}
             value={metrics.assets.toLocaleString()} note="Classified into asset × control buckets" />
-          <Kpi title="Latest P90 annual loss" icon={<Activity className="h-4 w-4 text-yellow-400" />}
-            value={metrics.latestRun ? formatMoney(metrics.latestRun.p90, metrics.latestRun.currency) : '—'}
-            note={metrics.latestRun ? `P50 ${formatMoney(metrics.latestRun.p50, metrics.latestRun.currency)} · ${new Date(metrics.latestRun.created_at).toLocaleDateString()}` : 'No simulation run yet'} />
+          <Kpi title="Expected annual cyber loss" icon={<Activity className="h-4 w-4 text-yellow-400" />}
+            value={risk.data ? formatMoney(Number(risk.data.mean), risk.data.currency) : '—'}
+            note={risk.data ? `P90 ${formatMoney(Number(risk.data.p90), risk.data.currency)} · ${risk.data.open_findings} open findings · ${new Date(risk.data.created_at).toLocaleDateString()}` : 'Connect telemetry to calculate'} />
         </div>
 
         {/* Main Content Tabs */}
         <Suspense fallback={<p className="text-slate-400">Loading…</p>}>
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <TabsList className="grid w-full grid-cols-11 bg-slate-800/50 border border-slate-700">
+          <TabsList className="grid w-full grid-cols-12 bg-slate-800/50 border border-slate-700">
             <TabsTrigger value="overview" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
               Overview
+            </TabsTrigger>
+            <TabsTrigger value="risk" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
+              Business Risk
             </TabsTrigger>
             <TabsTrigger value="threats" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
               Events
@@ -159,6 +165,10 @@ export default function Dashboard() {
                 </CardContent>
               </Card>
             </div>
+          </TabsContent>
+
+          <TabsContent value="risk">
+            <RiskRegister />
           </TabsContent>
 
           <TabsContent value="threats">

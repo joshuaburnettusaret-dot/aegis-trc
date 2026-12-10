@@ -1,0 +1,137 @@
+/**
+ * Risk recomputation: telemetry in the database -> Model A posteriors -> portfolio Monte Carlo -> risk_runs.
+ * Runs with the service role after the caller has been authorised (or on the scheduler).
+ */
+import type { Postgrest } from './postgrest';
+import { latestRate } from './fx';
+import {
+  assetRisks, computePosteriors, DEFAULT_MODEL_PARAMS, headlineConfidence, MODEL_VERSION, ModelAsset, ModelFinding,
+  ModelParams, ModelParamsSchema, ModelTefEvent, simulatePortfolio,
+} from '../src/engine/modelA';
+import { CROSSWALK_VERSION } from '../src/engine/crosswalk';
+import { ENGINE_VERSION } from '../src/engine/fair';
+import { newSeed } from '../src/engine/random';
+
+type Currency = 'USD' | 'EUR';
+const PAGE = 1000;
+
+async function all<T>(db: Postgrest, path: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let offset = 0; ; offset += PAGE) {
+    const sep = path.includes('?') ? '&' : '?';
+    const rows = await db.request<T[]>(`${path}${sep}limit=${PAGE}&offset=${offset}`);
+    out.push(...rows);
+    if (rows.length < PAGE) return out;
+  }
+}
+
+/** Tenant's latest parameter set (approved or working default), else the platform default from code. */
+export async function loadParams(db: Postgrest, tenantId: string): Promise<ModelParams> {
+  const rows = await db.request<Array<{ params: unknown }>>(
+    `/model_parameters?or=(tenant_id.eq.${tenantId},tenant_id.is.null)&status=neq.superseded&order=tenant_id.nullslast,created_at.desc&limit=1&select=params`);
+  const parsed = rows[0] ? ModelParamsSchema.safeParse(rows[0].params) : null;
+  return parsed?.success ? parsed.data : DEFAULT_MODEL_PARAMS;
+}
+
+/** Makes sure the platform default parameter set is recorded, so runs can cite a stored version. */
+export async function ensureDefaultParams(db: Postgrest) {
+  await db.request('/model_parameters?on_conflict=tenant_id,version', {
+    method: 'POST', prefer: 'resolution=ignore-duplicates,return=minimal',
+    body: [{ tenant_id: null, version: DEFAULT_MODEL_PARAMS.version, params: DEFAULT_MODEL_PARAMS, status: 'working_default',
+      notes: 'Design package working defaults (GRL 1-4, 11-13); pending CIO/CISO review.' }],
+  });
+}
+
+export class RiskError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export async function recomputeRisk(db: Postgrest, tenantId: string, trigger: 'ingest' | 'manual' | 'schedule', userId: string | null) {
+  const [tenant] = await db.request<Array<{ base_currency: Currency; is_demo: boolean }>>(
+    `/tenants?id=eq.${tenantId}&select=base_currency,is_demo`);
+  if (!tenant) throw new RiskError(404, 'organisation not found');
+  const reporting = tenant.base_currency;
+  const params = await loadParams(db, tenantId);
+
+  const rawAssets = await all<{
+    id: string; entity_id: string; name: string; asset_class: string; primary_control: string; criticality: ModelAsset['criticality'];
+    value_estimate: string | null; value_currency: Currency | null; last_scanned_at: string | null;
+  }>(db, `/assets?tenant_id=eq.${tenantId}&select=id,entity_id,name,asset_class,primary_control,criticality,value_estimate,value_currency,last_scanned_at&order=id`);
+  if (rawAssets.length === 0) return null;
+
+  const rates = new Map<string, number>([[reporting, 1]]);
+  for (const cur of new Set(rawAssets.map((a) => a.value_currency ?? reporting))) {
+    if (rates.has(cur)) continue;
+    const q = await latestRate(db, cur, reporting);
+    if (!q) throw new RiskError(503, `no ${cur}/${reporting} exchange rate available yet`);
+    rates.set(cur, q.rate);
+  }
+  const assets: ModelAsset[] = rawAssets.map((a) => ({
+    id: a.id, entity_id: a.entity_id, name: a.name, asset_class: a.asset_class, primary_control: a.primary_control, criticality: a.criticality,
+    value: a.value_estimate == null ? null : Number(a.value_estimate) * (rates.get(a.value_currency ?? reporting) ?? 1),
+    scanned: !!a.last_scanned_at,
+  }));
+  const assetById = new Map(assets.map((a) => [a.id, a]));
+
+  const findingRows = await all<ModelFinding & { cvss: string | null; entity_id: string; source_system: string; first_seen_at: string }>(
+    db, `/findings?tenant_id=eq.${tenantId}&select=id,asset_id,entity_id,cve,title,canonical_tier,control_outcome,status,cvss,source_system,first_seen_at&order=id`);
+  const findings: ModelFinding[] = findingRows.map((f) => ({ ...f, cvss: f.cvss == null ? null : Number(f.cvss) }));
+
+  const since = new Date(Date.now() - params.tefWindowDays * 86_400_000).toISOString();
+  const tefRows = await all<{ entity_id: string; asset_id: string | null; bucket_key: string; occurred_at: string }>(db,
+    `/canonical_events?tenant_id=eq.${tenantId}&event_type=eq.TEF&canonical_tier=in.(Critical,High)&occurred_at=gte.${since}&select=entity_id,asset_id,bucket_key,occurred_at&order=id`);
+  const tefEvents: ModelTefEvent[] = tefRows.map((e) => {
+    const a = e.asset_id ? assetById.get(e.asset_id) : undefined;
+    const [cls, ctl] = e.bucket_key.split(':');
+    return { entity_id: e.entity_id, asset_class: a?.asset_class ?? cls, primary_control: a?.primary_control ?? ctl, occurred_at: e.occurred_at };
+  });
+
+  // Exposure starts when detection telemetry started for each entity.
+  const observedSince: Record<string, string> = {};
+  for (const id of new Set(assets.map((a) => a.entity_id))) {
+    const first = await db.request<Array<{ occurred_at: string }>>(
+      `/canonical_events?tenant_id=eq.${tenantId}&entity_id=eq.${id}&event_type=eq.TEF&select=occurred_at&order=occurred_at.asc&limit=1`);
+    if (first[0]) observedSince[id] = first[0].occurred_at;
+  }
+  const buckets = computePosteriors({ assets, findings, tefEvents, params, valueScale: 1, observedSince });
+  const seed = newSeed();
+  const sim = simulatePortfolio(buckets, 20000, seed);
+  if (!sim) return null;
+  const entityIds = [...new Set(buckets.map((b) => b.entity_id))];
+  const entities = entityIds.map((id) => {
+    const s = simulatePortfolio(buckets.filter((b) => b.entity_id === id), 10000, seed)!;
+    return { entity_id: id, p10: s.p10, p50: s.p50, p90: s.p90, mean: s.mean, buckets: buckets.filter((b) => b.entity_id === id).length };
+  });
+  const risks = assetRisks(buckets, assets, findings, params, 1);
+  const open = findings.filter((f) => f.status === 'open');
+  const assetsOut = risks.slice(0, 1000).map((r) => ({ ...r, name: assetById.get(r.asset_id)?.name ?? '' }));
+  const reductionByAsset = new Map(risks.map((r) => [r.asset_id, r]));
+  const findingsOut = open
+    .map((f) => {
+      const r = reductionByAsset.get(f.asset_id);
+      const share = f.control_outcome === 'failed' && r && r.failedFindings > 0 ? r.reductionIfRemediated / r.failedFindings : 0;
+      return { id: f.id, asset_id: f.asset_id, asset_name: assetById.get(f.asset_id)?.name ?? '', cve: f.cve, title: f.title,
+        canonical_tier: f.canonical_tier, control_outcome: f.control_outcome, cvss: f.cvss, riskShare: share };
+    })
+    .sort((a, b) => b.riskShare - a.riskShare || (b.cvss ?? 0) - (a.cvss ?? 0))
+    .slice(0, 2000);
+
+  const round = (v: number) => Math.round(v * 100) / 100;
+  const row = {
+    tenant_id: tenantId, trigger, engine_version: ENGINE_VERSION, model_version: MODEL_VERSION, params_version: params.version,
+    crosswalk_version: CROSSWALK_VERSION, iterations: sim.iterations, seed, currency: reporting,
+    p10: round(sim.p10), p50: round(sim.p50), p90: round(sim.p90), mean: round(sim.mean),
+    confidence: headlineConfidence(buckets), open_findings: open.length, is_demo: tenant.is_demo, created_by: userId,
+    results: {
+      p95: sim.p95, p99: sim.p99, probNoLoss: sim.probNoLoss, exceedance: sim.exceedance, durationMs: sim.durationMs,
+      fx: [...rates.entries()].filter(([c]) => c !== reporting).map(([from, rate]) => ({ from, to: reporting, rate })),
+      buckets, entities, assets: assetsOut, findings: findingsOut,
+      failedFindings: open.filter((f) => f.control_outcome === 'failed').length,
+      assetsTotal: assets.length, assetsScanned: assets.filter((a) => a.scanned).length, tefEvents: tefEvents.length,
+    },
+  };
+  const [saved] = await db.request<Array<{ id: string; created_at: string }>>('/risk_runs?select=id,created_at', {
+    method: 'POST', prefer: 'return=representation', body: row,
+  });
+  return { id: saved.id, created_at: saved.created_at, ...row };
+}

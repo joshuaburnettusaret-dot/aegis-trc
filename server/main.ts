@@ -12,6 +12,8 @@ import { newSeed } from '../src/engine/random';
 import { ENGINE_VERSION } from '../src/engine/fair';
 import { buildCostRunRecord, COST_ENGINE_VERSION, CostLineRow, EstimateItemsSchema, FxQuoteApplied } from '../src/engine/costing';
 import { z } from 'zod';
+import { ingest, IngestRequest } from './ingest';
+import { ensureDefaultParams, recomputeRisk, RiskError } from './risk';
 
 const env = (name: string) => {
   const v = process.env[name];
@@ -24,7 +26,9 @@ const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '256kb' }));
+const smallJson = express.json({ limit: '256kb' });
+// Telemetry batches are larger; that route has its own parser.
+app.use((req, res, next) => (req.path === '/api/v1/ingest' ? next() : smallJson(req, res, next)));
 
 type AuthedRequest = Request & { user?: VerifiedUser };
 
@@ -97,6 +101,63 @@ app.post('/api/v1/simulations', requireUser, async (req: AuthedRequest, res: Res
     log(`error: ${(e as Error).stack}`);
     res.status(500).json({ error: 'simulation failed' });
   }
+});
+
+type Membership = { tenant_id: string; role: string; base_currency: Currency; is_demo: boolean };
+async function membership(user: VerifiedUser, tenantId: string): Promise<Membership | undefined> {
+  const rows = await db.request<Membership[]>('/rpc/my_tenants', { token: user.token, method: 'POST', body: {} });
+  return rows.find((t) => t.tenant_id === tenantId);
+}
+const canAnalyse = (m?: Membership) => !!m && ['owner', 'admin', 'analyst'].includes(m.role);
+
+function fail(res: Response, e: unknown, what: string) {
+  if (e instanceof RiskError) return res.status(e.status).json({ error: e.message });
+  if (e instanceof PostgrestError) {
+    log(`postgrest ${e.status}: ${e.message}`);
+    return res.status(e.status === 401 ? 401 : 502).json({ error: 'database request failed' });
+  }
+  log(`error: ${(e as Error).stack}`);
+  return res.status(500).json({ error: `${what} failed` });
+}
+
+// Telemetry ingestion (adapter output). Used by connectors and by analysts importing exports.
+app.post('/api/v1/ingest', express.json({ limit: '10mb' }), requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const parsed = IngestRequest.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'invalid records', details: parsed.error.issues.slice(0, 20) });
+  try {
+    const ents = await db.request<Array<{ id: string; tenant_id: string }>>(
+      `/entities?id=eq.${parsed.data.entity_id}&select=id,tenant_id`, { token: user.token });
+    if (!ents[0]) return res.status(404).json({ error: 'entity not found' });
+    const m = await membership(user, ents[0].tenant_id);
+    if (!canAnalyse(m)) return res.status(403).json({ error: 'analyst role required to import telemetry' });
+    const summary = await ingest(db, ents[0].tenant_id, parsed.data, user.id, m!.is_demo);
+    let risk = null;
+    try {
+      const run = await recomputeRisk(db, ents[0].tenant_id, 'ingest', user.id);
+      risk = run && { id: run.id, p50: run.p50, p90: run.p90, mean: run.mean, currency: run.currency };
+    } catch (e) {
+      log(`risk recompute after ingest failed: ${(e as Error).message}`);
+    }
+    log(`ingest tenant=${ents[0].tenant_id} ${JSON.stringify(summary)}`);
+    res.status(201).json({ ...summary, risk });
+  } catch (e) { fail(res, e, 'ingest'); }
+});
+
+// Recompute the organisation's risk register on demand.
+app.post('/api/v1/risk-runs', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const parsed = z.object({ tenant_id: z.string().uuid() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'invalid request' });
+  if (rateLimited(user.id)) return res.status(429).json({ error: 'too many runs; try again in a few minutes' });
+  try {
+    const m = await membership(user, parsed.data.tenant_id);
+    if (!m) return res.status(404).json({ error: 'organisation not found' });
+    if (!canAnalyse(m)) return res.status(403).json({ error: 'analyst role required to recompute risk' });
+    const run = await recomputeRisk(db, parsed.data.tenant_id, 'manual', user.id);
+    if (!run) return res.status(422).json({ error: 'no assets yet: connect a data source or add assets first' });
+    res.status(201).json(run);
+  } catch (e) { fail(res, e, 'risk run'); }
 });
 
 const CostRunRequestSchema = z.object({
@@ -172,3 +233,17 @@ app.listen(port, () => log(`aegis-trc api listening on ${port} (${ENGINE_VERSION
 // Exchange rates: at start, then every 6 hours.
 void refreshEcbRates(db, log);
 setInterval(() => void refreshEcbRates(db, log), 6 * 60 * 60 * 1000).unref();
+
+// Model parameters: record the platform working defaults so runs cite a stored version.
+ensureDefaultParams(db).catch((e) => log(`params: ${(e as Error).message}`));
+
+// Scheduled re-simulation (design 3.8): every organisation with assets, every 6 hours.
+async function scheduledRisk() {
+  try {
+    const tenants = await db.request<Array<{ id: string }>>('/tenants?select=id');
+    for (const t of tenants) {
+      try { await recomputeRisk(db, t.id, 'schedule', null); } catch (e) { log(`scheduled risk ${t.id}: ${(e as Error).message}`); }
+    }
+  } catch (e) { log(`scheduled risk: ${(e as Error).message}`); }
+}
+setInterval(() => void scheduledRisk(), 6 * 60 * 60 * 1000).unref();

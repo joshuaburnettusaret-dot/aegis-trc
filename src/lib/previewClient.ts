@@ -8,6 +8,10 @@ import { buildRunRecord, FairInputsSchema, RunRequestSchema } from '@/engine/sce
 import { newSeed } from '@/engine/random';
 import { starterBucketInput } from '@/engine/starterPriors';
 import { buildCostRunRecord, EstimateItemsSchema } from '@/engine/costing';
+import { assetRisks, computePosteriors, DEFAULT_MODEL_PARAMS, headlineConfidence, MODEL_VERSION, simulatePortfolio } from '@/engine/modelA';
+import { controlOutcome, CROSSWALK_VERSION, toCanonicalTier } from '@/engine/crosswalk';
+import { ENGINE_VERSION } from '@/engine/fair';
+import { IngestRequest } from '@/engine/ingestSchema';
 
 type Row = Record<string, any>;
 
@@ -132,6 +136,26 @@ const costEstimates: Row[] = [{
 
 const tenant: Row = { id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', is_demo: true, base_currency: 'EUR', rollout_status: 'onboarding' };
 
+const finding = (n: number, ref: string, cve: string | null, title: string, cvss: number | null, native: string | null, exploit: boolean) => {
+  const a = A(ref);
+  const { tier } = toCanonicalTier({ cvss, native_severity: native, exploit_available: exploit });
+  a.last_scanned_at = iso(day);
+  return {
+    id: id('6', n), tenant_id: TENANT, entity_id: a.entity_id, asset_id: a.id, source_system: 'Vulnerability scanner (demo)',
+    finding_ref: `demo-f-${n}`, cve, title, cvss, native_severity: native, exploit_available: exploit, canonical_tier: tier,
+    control_outcome: controlOutcome(tier, exploit), crosswalk_version: CROSSWALK_VERSION, status: 'open',
+    first_seen_at: iso(12 * day), last_seen_at: iso(day), resolved_at: null, is_demo: true,
+  };
+};
+const findings: Row[] = [
+  finding(1, 'mof-001', 'CVE-2025-00001', 'Demo: deserialisation flaw in portal framework', 9.8, null, true),
+  finding(2, 'mof-003', 'CVE-2025-00002', 'Demo: VPN appliance firmware flaw', 8.6, null, true),
+  finding(3, 'nhif-001', null, 'Demo: unsupported operating system, no patch path', null, 'Critical', true),
+  finding(4, 'nhif-003', 'CVE-2025-00003', 'Demo: outdated web server component', 7.5, null, false),
+  finding(5, 'nhif-002', null, 'Demo: weak TLS configuration', 5.3, null, false),
+];
+for (const ref of ['mof-002', 'mof-004', 'mof-005', 'tax-001', 'tax-002']) A(ref).last_scanned_at = iso(day);
+
 const tables: Record<string, Row[]> = {
   tenants: [tenant],
   currency_change_requests: [],
@@ -149,6 +173,9 @@ const tables: Record<string, Row[]> = {
   cost_actuals: costActuals,
   cost_estimates: costEstimates,
   cost_estimate_runs: [],
+  findings,
+  risk_runs: [],
+  model_parameters: [{ id: id('5', 1), tenant_id: null, version: DEFAULT_MODEL_PARAMS.version, params: DEFAULT_MODEL_PARAMS, status: 'working_default', notes: 'Design package working defaults; pending CIO/CISO review.', created_at: iso(30 * day) }],
 };
 
 type Result = { data: any; error: { message: string } | null };
@@ -269,8 +296,85 @@ let session: any = { access_token: 'preview', token_type: 'bearer', user: USER, 
 const emit = (event: string) => listeners.forEach((cb) => cb(event, session));
 
 /** Preview stand-in for the API service: runs the same FAIR engine in the browser. */
+/** Preview stand-in for server/risk.ts: same engine, in-memory demo telemetry. */
+function previewRisk(trigger: 'ingest' | 'manual' | 'schedule') {
+  const assetsM = tables.assets.map((a) => ({ id: a.id, entity_id: a.entity_id, name: a.name, asset_class: a.asset_class,
+    primary_control: a.primary_control, criticality: a.criticality, value: a.value_estimate ?? null, scanned: !!a.last_scanned_at }));
+  const byId = new Map(assetsM.map((a) => [a.id, a]));
+  const fs = tables.findings.map((f) => ({ id: f.id, asset_id: f.asset_id, cve: f.cve, title: f.title, canonical_tier: f.canonical_tier,
+    control_outcome: f.control_outcome, status: f.status, cvss: f.cvss }));
+  const tef = tables.canonical_events.filter((e) => e.event_type === 'TEF' && (e.canonical_tier === 'Critical' || e.canonical_tier === 'High'))
+    .map((e) => { const a = byId.get(e.asset_id); const [c, k] = e.bucket_key.split(':'); return { entity_id: e.entity_id, asset_class: a?.asset_class ?? c, primary_control: a?.primary_control ?? k, occurred_at: e.occurred_at }; });
+  const P = DEFAULT_MODEL_PARAMS;
+  const buckets = computePosteriors({ assets: assetsM, findings: fs, tefEvents: tef, params: P, valueScale: 1 });
+  const seed = newSeed();
+  const sim = simulatePortfolio(buckets, 20000, seed)!;
+  const risks = assetRisks(buckets, assetsM, fs, P, 1);
+  const red = new Map(risks.map((r) => [r.asset_id, r]));
+  const open = fs.filter((f) => f.status === 'open');
+  const run = {
+    id: crypto.randomUUID(), tenant_id: TENANT, trigger, engine_version: ENGINE_VERSION, model_version: MODEL_VERSION, params_version: P.version,
+    crosswalk_version: CROSSWALK_VERSION, iterations: sim.iterations, seed, currency: tenant.base_currency,
+    p10: sim.p10, p50: sim.p50, p90: sim.p90, mean: sim.mean, confidence: headlineConfidence(buckets), open_findings: open.length, is_demo: true,
+    created_by: USER.id, created_at: new Date().toISOString(),
+    results: {
+      p95: sim.p95, p99: sim.p99, probNoLoss: sim.probNoLoss, exceedance: sim.exceedance, durationMs: sim.durationMs, buckets,
+      entities: [...new Set(buckets.map((b) => b.entity_id))].map((eid) => {
+        const s2 = simulatePortfolio(buckets.filter((b) => b.entity_id === eid), 10000, seed)!;
+        return { entity_id: eid, p10: s2.p10, p50: s2.p50, p90: s2.p90, mean: s2.mean, buckets: buckets.filter((b) => b.entity_id === eid).length };
+      }),
+      assets: risks.map((r) => ({ ...r, name: byId.get(r.asset_id)?.name ?? '' })),
+      findings: open.map((f) => {
+        const r = red.get(f.asset_id);
+        return { id: f.id, asset_id: f.asset_id, asset_name: byId.get(f.asset_id)?.name ?? '', cve: f.cve, title: f.title, canonical_tier: f.canonical_tier,
+          control_outcome: f.control_outcome, cvss: f.cvss, riskShare: f.control_outcome === 'failed' && r?.failedFindings ? r.reductionIfRemediated / r.failedFindings : 0 };
+      }).sort((x, y) => y.riskShare - x.riskShare),
+      failedFindings: open.filter((f) => f.control_outcome === 'failed').length,
+      assetsTotal: assetsM.length, assetsScanned: assetsM.filter((a) => a.scanned).length, tefEvents: tef.length,
+    },
+  };
+  tables.risk_runs.push(run);
+  return run;
+}
+
+function previewIngest(body: unknown) {
+  const req = IngestRequest.parse(body);
+  let created = 0; let events = 0; let duplicates = 0;
+  for (const r of req.records) {
+    let a = tables.assets.find((x) => x.entity_id === req.entity_id && x.external_ref === r.asset_ref);
+    if (!a) {
+      a = { id: crypto.randomUUID(), tenant_id: TENANT, entity_id: req.entity_id, name: r.asset_name ?? r.asset_ref, external_ref: r.asset_ref,
+        asset_class: r.asset_class ?? 'INT_SERVER', secondary_class: null, control_tags: r.control_tags ?? [], primary_control: weakest(r.control_tags ?? []),
+        criticality: 'medium', value_estimate: null, confidence_flag: 'low', assignment_source: 'default', last_seen_at: new Date().toISOString(), created_at: new Date().toISOString() };
+      tables.assets.push(a); created++;
+    }
+    const { tier } = toCanonicalTier(r);
+    const sref = 'finding_id' in r ? r.finding_id : r.alert_id;
+    if (tables.canonical_events.some((e) => e.source_system === req.source_system && e.source_ref === sref)) { duplicates++; continue; }
+    events++;
+    if ('finding_id' in r) {
+      a.last_scanned_at = new Date().toISOString();
+      const exploit = !!r.exploit_available;
+      const existing = tables.findings.find((f) => f.source_system === req.source_system && f.finding_ref === r.finding_id);
+      const row = { tenant_id: TENANT, entity_id: req.entity_id, asset_id: a.id, source_system: req.source_system, finding_ref: r.finding_id,
+        cve: r.cve ?? null, title: r.title ?? null, cvss: r.cvss ?? null, canonical_tier: tier, control_outcome: controlOutcome(tier, exploit),
+        status: r.status === 'open' ? 'open' : 'resolved', is_demo: true };
+      if (existing) Object.assign(existing, row); else tables.findings.push({ id: crypto.randomUUID(), ...row });
+    }
+    tables.canonical_events.unshift({ id: crypto.randomUUID(), tenant_id: TENANT, entity_id: req.entity_id, asset_id: a.id,
+      event_type: 'finding_id' in r ? 'Vulnerability' : 'TEF', bucket_key: `${a.asset_class}:${a.primary_control}`, canonical_tier: tier,
+      payload: { summary: 'threat_signature' in r ? r.threat_signature : (r.title ?? r.cve ?? '') }, confidence_flag: 'medium', source_system: req.source_system,
+      source_ref: sref, occurred_at: 'observed_at' in r ? r.observed_at : r.detected_at, is_demo: true });
+  }
+  const run = previewRisk('ingest');
+  return { kind: req.kind, records: req.records.length, events, duplicates, assets_created: created, monitoring_only: 0, unrecognised_severity: 0, resolved: 0,
+    risk: { p50: run.p50, p90: run.p90, mean: run.mean, currency: run.currency } };
+}
+
 export async function previewApi(path: string, body: unknown): Promise<unknown> {
   if (path === '/v1/cost-runs') return previewCostRun(body as Row);
+  if (path === '/v1/risk-runs') return previewRisk('manual');
+  if (path === '/v1/ingest') return previewIngest(body);
   if (path !== '/v1/simulations') throw new Error('Preview: not available');
   const req = RunRequestSchema.parse(body);
   const sc = scenarios.find((x) => x.id === req.scenario_id);
@@ -309,6 +413,9 @@ function previewCostRun(body: Row) {
   tables.cost_estimate_runs.push(saved);
   return saved;
 }
+
+// The demo organisation starts with a computed risk register, as a connected customer would.
+previewRisk('schedule');
 
 export const previewClient = {
   from: (table: string) => new Query(table),

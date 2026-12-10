@@ -28,7 +28,7 @@ export const LossRangeSchema = z
   .refine((r) => r.high > r.low, { message: 'high must be greater than low' });
 
 export const BucketInputSchema = z.object({
-  bucket: z.string().regex(/^[A-Z_]+:[A-Z_]+$/, 'bucket must look like ASSET_CLASS:CONTROL_CLASS'),
+  bucket: z.string().regex(/^[A-Z_]+:[A-Z_]+(@[\w-]+)?$/, 'bucket must look like ASSET_CLASS:CONTROL_CLASS'),
   /** Expected threat events per year that reach this bucket. */
   tefMean: z.number().min(0).max(100000),
   /** Strength of the TEF estimate, in equivalent years of observation (higher = narrower). */
@@ -46,7 +46,7 @@ export const BucketInputSchema = z.object({
 });
 
 export const ScenarioInputSchema = z.object({
-  buckets: z.array(BucketInputSchema).min(1).max(48),
+  buckets: z.array(BucketInputSchema).min(1).max(5000),
   iterations: z.number().int().min(1000).max(200000).default(10000),
   /** Simulation horizon in years. */
   years: z.number().positive().max(10).default(1),

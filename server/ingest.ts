@@ -1,0 +1,155 @@
+/**
+ * Stage 1-2 ingestion (design package section 3.6): adapter output -> severity crosswalk -> canonical events + findings.
+ * Every connector (Defender, CrowdStrike, Cortex XDR, scanners ...) produces these two record shapes; this module is
+ * shared, so adding a product means adding one adapter, not changing the model.
+ */
+import { z } from 'zod';
+import { AssetHint, IngestRequest } from '../src/engine/ingestSchema';
+import type { Postgrest } from './postgrest';
+import { controlOutcome, CROSSWALK_VERSION, toCanonicalTier } from '../src/engine/crosswalk';
+import { dedupDetections, DEFAULT_MODEL_PARAMS } from '../src/engine/modelA';
+
+export { IngestRequest };
+
+
+
+interface AssetRow { id: string; external_ref: string | null; asset_class: string; primary_control: string }
+
+const chunks = <T>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
+const quote = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/** Resolves asset refs to assets, creating unknown ones (GRL 5, 7: default class, UNMANAGED, low confidence). */
+async function resolveAssets(db: Postgrest, tenantId: string, entityId: string, hints: Array<z.infer<z.ZodObject<typeof AssetHint>>>, isDemo: boolean) {
+  const existing = new Map<string, AssetRow>();
+  const refs = [...new Set(hints.map((h) => h.asset_ref))];
+  for (const part of chunks(refs)) {
+    const rows = await db.request<AssetRow[]>(
+      `/assets?entity_id=eq.${entityId}&external_ref=in.(${part.map(quote).map(encodeURIComponent).join(',')})&select=id,external_ref,asset_class,primary_control`);
+    for (const r of rows) existing.set(r.external_ref!, r);
+  }
+  const missing = refs.filter((r) => !existing.has(r));
+  let created = 0;
+  for (const part of chunks(missing)) {
+    const body = part.map((r) => {
+      const h = hints.find((x) => x.asset_ref === r)!;
+      return {
+        tenant_id: tenantId, entity_id: entityId, name: h.asset_name ?? r, external_ref: r,
+        asset_class: h.asset_class ?? 'INT_SERVER', control_tags: h.control_tags ?? [],
+        confidence_flag: h.asset_class ? 'medium' : 'low', assignment_source: h.asset_class || h.control_tags ? 'vendor_tag' : 'default',
+      };
+    });
+    const rows = await db.request<AssetRow[]>('/assets?select=id,external_ref,asset_class,primary_control', {
+      method: 'POST', prefer: 'return=representation', body,
+    });
+    for (const r of rows) existing.set(r.external_ref!, r);
+    created += rows.length;
+  }
+  void isDemo;
+  return { byRef: existing, created };
+}
+
+export async function ingest(db: Postgrest, tenantId: string, req: IngestRequest, userId: string, isDemo: boolean) {
+  const now = new Date().toISOString();
+  const { byRef, created } = await resolveAssets(db, tenantId, req.entity_id, req.records, isDemo);
+  let events = 0;
+  let duplicates = 0;
+  let monitoring = 0;
+  let unrecognised = 0;
+  let resolved = 0;
+
+  if (req.kind === 'vulnerability') {
+    const refs = req.records.map((r) => r.finding_id);
+    const prior = new Map<string, string>();
+    for (const part of chunks(refs)) {
+      const rows = await db.request<Array<{ finding_ref: string; first_seen_at: string }>>(
+        `/findings?tenant_id=eq.${tenantId}&source_system=eq.${encodeURIComponent(req.source_system)}&finding_ref=in.(${part.map(quote).map(encodeURIComponent).join(',')})&select=finding_ref,first_seen_at`);
+      for (const r of rows) prior.set(r.finding_ref, r.first_seen_at);
+    }
+    const findings = [];
+    const evts = [];
+    for (const r of req.records) {
+      const a = byRef.get(r.asset_ref)!;
+      const { tier, recognised } = toCanonicalTier(r);
+      if (!recognised) unrecognised++;
+      const exploit = !!r.exploit_available;
+      const outcome = controlOutcome(tier, exploit);
+      const closed = r.status !== 'open';
+      if (closed) resolved++;
+      findings.push({
+        tenant_id: tenantId, entity_id: req.entity_id, asset_id: a.id, source_system: req.source_system, finding_ref: r.finding_id,
+        cve: r.cve?.toUpperCase() ?? null, title: r.title ?? null, cvss: r.cvss ?? null, native_severity: r.native_severity ?? null,
+        exploit_available: exploit, canonical_tier: tier, control_outcome: outcome, crosswalk_version: CROSSWALK_VERSION,
+        status: closed ? 'resolved' : 'open', first_seen_at: prior.get(r.finding_id) ?? r.observed_at, last_seen_at: r.observed_at,
+        resolved_at: closed ? r.observed_at : null, is_demo: isDemo,
+      });
+      evts.push({
+        tenant_id: tenantId, entity_id: req.entity_id, asset_id: a.id, event_type: 'Vulnerability',
+        bucket_key: `${a.asset_class}:${a.primary_control}`, canonical_tier: tier,
+        payload: { finding_id: r.finding_id, cve: r.cve ?? null, cvss: r.cvss ?? null, native_severity: r.native_severity ?? null,
+          exploit_available: exploit, control_outcome: outcome, status: closed ? 'resolved' : 'open', title: r.title ?? null,
+          crosswalk_version: CROSSWALK_VERSION },
+        confidence_flag: recognised ? 'high' : 'low', source_system: req.source_system,
+        source_ref: `${r.finding_id}:${r.observed_at.slice(0, 10)}:${closed ? 'resolved' : 'open'}`, occurred_at: r.observed_at,
+        schema_version: 1, is_demo: isDemo,
+      });
+    }
+    for (const part of chunks(findings, 500)) {
+      await db.request('/findings?on_conflict=tenant_id,source_system,finding_ref', {
+        method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal', body: part });
+    }
+    for (const part of chunks(evts, 500)) {
+      const rows = await db.request<unknown[]>('/canonical_events?on_conflict=tenant_id,source_system,source_ref&select=id', {
+        method: 'POST', prefer: 'resolution=ignore-duplicates,return=representation', body: part });
+      events += rows.length;
+      duplicates += part.length - rows.length;
+    }
+    const scanned = [...new Set([...req.records.map((r) => r.asset_ref), ...(req.scanned_asset_refs ?? [])])]
+      .map((r) => byRef.get(r)?.id).filter((x): x is string => !!x);
+    for (const part of chunks(scanned)) {
+      await db.request(`/assets?id=in.(${part.join(',')})`, { method: 'PATCH', prefer: 'return=minimal', body: { last_scanned_at: now, last_seen_at: now } });
+    }
+  } else {
+    const window = DEFAULT_MODEL_PARAMS.dedupWindowMinutes;
+    const mapped = req.records.map((r) => {
+      const a = byRef.get(r.asset_ref)!;
+      const { tier, recognised } = toCanonicalTier(r);
+      if (!recognised) unrecognised++;
+      return { r, a, tier, recognised, entity_id: req.entity_id, asset_class: a.asset_class, signature: r.threat_signature, occurred_at: r.detected_at };
+    });
+    // Collapse multi-source / repeated alerts for one real event (GRL 4), against this batch and recent stored events.
+    const minT = new Date(Math.min(...mapped.map((m) => Date.parse(m.occurred_at))) - window * 60_000).toISOString();
+    const recent = mapped.length ? await db.request<Array<{ bucket_key: string; occurred_at: string; payload: { threat_signature?: string } }>>(
+      `/canonical_events?tenant_id=eq.${tenantId}&entity_id=eq.${req.entity_id}&event_type=eq.TEF&occurred_at=gte.${minT}&select=bucket_key,occurred_at,payload&limit=10000`) : [];
+    const stored = recent.map((e) => ({ entity_id: req.entity_id, asset_class: e.bucket_key.split(':')[0], signature: e.payload?.threat_signature ?? '', occurred_at: e.occurred_at, stored: true }));
+    const kept = dedupDetections([...stored, ...mapped.map((m) => ({ ...m, stored: false }))], window).filter((x) => !x.stored) as unknown as typeof mapped;
+    duplicates += mapped.length - kept.length;
+    const evts = kept.map((m) => {
+      const counts = m.tier === 'Critical' || m.tier === 'High';
+      if (!counts) monitoring++;
+      return {
+        tenant_id: tenantId, entity_id: req.entity_id, asset_id: m.a.id, event_type: 'TEF', bucket_key: `${m.a.asset_class}:${m.a.primary_control}`,
+        canonical_tier: m.tier,
+        payload: { alert_id: m.r.alert_id, threat_signature: m.r.threat_signature, native_severity: m.r.native_severity ?? null,
+          monitoring_only: !counts, crosswalk_version: CROSSWALK_VERSION },
+        confidence_flag: m.recognised ? 'high' : 'low', source_system: req.source_system, source_ref: m.r.alert_id,
+        occurred_at: m.r.detected_at, schema_version: 1, is_demo: isDemo,
+      };
+    });
+    for (const part of chunks(evts, 500)) {
+      const rows = await db.request<unknown[]>('/canonical_events?on_conflict=tenant_id,source_system,source_ref&select=id', {
+        method: 'POST', prefer: 'resolution=ignore-duplicates,return=representation', body: part });
+      events += rows.length;
+      duplicates += part.length - rows.length;
+    }
+    const seen = [...new Set(kept.map((m) => m.a.id))];
+    for (const part of chunks(seen)) {
+      await db.request(`/assets?id=in.(${part.join(',')})`, { method: 'PATCH', prefer: 'return=minimal', body: { last_seen_at: now } });
+    }
+  }
+
+  const summary = { kind: req.kind, source_system: req.source_system, records: req.records.length, events, duplicates,
+    assets_created: created, monitoring_only: monitoring, unrecognised_severity: unrecognised, resolved, crosswalk_version: CROSSWALK_VERSION };
+  await db.request('/audit_events', { method: 'POST', prefer: 'return=minimal', body: {
+    tenant_id: tenantId, actor_id: userId, action: 'ingest', target_type: 'telemetry_batch', target_id: req.entity_id, details: summary } });
+  return summary;
+}
