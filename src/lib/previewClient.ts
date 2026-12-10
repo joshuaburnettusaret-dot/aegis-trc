@@ -8,7 +8,8 @@ import { buildRunRecord, FairInputsSchema, RunRequestSchema } from '@/engine/sce
 import { newSeed } from '@/engine/random';
 import { starterBucketInput } from '@/engine/starterPriors';
 import { buildCostRunRecord, EstimateItemsSchema } from '@/engine/costing';
-import { assetRisks, computePosteriors, DEFAULT_MODEL_PARAMS, headlineConfidence, MODEL_VERSION, simulatePortfolio } from '@/engine/modelA';
+import { assetRisks, computePosteriors, DEFAULT_MODEL_PARAMS, headlineConfidence, MODEL_VERSION, simulatePortfolio, type ModelParams } from '@/engine/modelA';
+import { validateProposal } from '@/engine/paramGovernance';
 import { controlOutcome, CROSSWALK_VERSION, toCanonicalTier } from '@/engine/crosswalk';
 import { ENGINE_VERSION } from '@/engine/fair';
 import { IngestRequest } from '@/engine/ingestSchema';
@@ -192,6 +193,8 @@ class Query implements PromiseLike<Result> {
 
   select(_cols?: string) { return this; }
   eq(col: string, val: unknown) { this.filters.push((r) => r[col] === val); return this; }
+  /** PostgREST or-filters are not interpreted offline; the preview holds only the demo tenant's rows anyway. */
+  or(_expr: string) { return this; }
   order(col: string, opts?: { ascending?: boolean }) { this.sort = { col, asc: opts?.ascending !== false }; return this; }
   limit(n: number) { this.max = n; return this; }
   single() { this.one = true; return this; }
@@ -277,7 +280,15 @@ function rpc(fn: string, args: Row = {}): Promise<Result> {
       logAudit('currency_change_cancelled', 'currency_change_requests', pending.id, {});
       return ok();
     case 'pending_currency_requests':
+    case 'pending_parameter_proposals':
       return ok([]);
+    case 'cancel_model_parameters': {
+      const p = tables.model_parameters.find((r) => r.id === args.p_id && r.status === 'proposed' && r.created_by === USER.id);
+      if (!p) return no('no pending proposal of yours');
+      Object.assign(p, { status: 'cancelled', decided_by: USER.id, decided_at: new Date().toISOString() });
+      logAudit('model_parameters_cancelled', 'model_parameters', p.id, { version: p.version });
+      return ok();
+    }
     case 'tenant_roster':
       return Promise.resolve({
         data: tables.tenant_members.map((m) => ({ ...m, email: m.user_id === USER.id ? USER.email : m.email, last_sign_in_at: new Date().toISOString() })),
@@ -297,7 +308,7 @@ const emit = (event: string) => listeners.forEach((cb) => cb(event, session));
 
 /** Preview stand-in for the API service: runs the same FAIR engine in the browser. */
 /** Preview stand-in for server/risk.ts: same engine, in-memory demo telemetry. */
-function previewRisk(trigger: 'ingest' | 'manual' | 'schedule') {
+function previewRisk(trigger: 'ingest' | 'manual' | 'schedule', override?: ModelParams, fixedSeed?: number, store = true) {
   const assetsM = tables.assets.map((a) => ({ id: a.id, entity_id: a.entity_id, name: a.name, asset_class: a.asset_class,
     primary_control: a.primary_control, criticality: a.criticality, value: a.value_estimate ?? null, scanned: !!a.last_scanned_at }));
   const byId = new Map(assetsM.map((a) => [a.id, a]));
@@ -305,9 +316,9 @@ function previewRisk(trigger: 'ingest' | 'manual' | 'schedule') {
     control_outcome: f.control_outcome, status: f.status, cvss: f.cvss }));
   const tef = tables.canonical_events.filter((e) => e.event_type === 'TEF' && (e.canonical_tier === 'Critical' || e.canonical_tier === 'High'))
     .map((e) => { const a = byId.get(e.asset_id); const [c, k] = e.bucket_key.split(':'); return { entity_id: e.entity_id, asset_class: a?.asset_class ?? c, primary_control: a?.primary_control ?? k, occurred_at: e.occurred_at }; });
-  const P = DEFAULT_MODEL_PARAMS;
+  const P = override ?? previewParamsInForce();
   const buckets = computePosteriors({ assets: assetsM, findings: fs, tefEvents: tef, params: P, valueScale: 1 });
-  const seed = newSeed();
+  const seed = fixedSeed ?? newSeed();
   const sim = simulatePortfolio(buckets, 20000, seed)!;
   const risks = assetRisks(buckets, assetsM, fs, P, 1);
   const red = new Map(risks.map((r) => [r.asset_id, r]));
@@ -333,8 +344,37 @@ function previewRisk(trigger: 'ingest' | 'manual' | 'schedule') {
       assetsTotal: assetsM.length, assetsScanned: assetsM.filter((a) => a.scanned).length, tefEvents: tef.length,
     },
   };
-  tables.risk_runs.push(run);
+  if (store) tables.risk_runs.push(run);
   return run;
+}
+
+function previewParamsInForce(): ModelParams {
+  const approved = tables.model_parameters.find((r) => r.tenant_id === TENANT && r.status === 'approved');
+  return (approved?.params as ModelParams) ?? DEFAULT_MODEL_PARAMS;
+}
+
+/** Preview stand-in for the parameter governance API: proposals are stored in memory; approval needs a second person. */
+function previewParams(path: string, body: Row) {
+  if (path === '/v1/model-parameters') {
+    if (tables.model_parameters.some((r) => r.tenant_id === TENANT && r.status === 'proposed')) throw new Error('a proposal is already waiting for a decision');
+    const base = previewParamsInForce();
+    const count = tables.model_parameters.filter((r) => r.tenant_id === TENANT).length;
+    const version = `params-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${count + 1}`;
+    const checked = validateProposal({ ...(body.params as Row), version }, base);
+    if (!checked.params) throw new Error(`parameter set is not valid: ${checked.problems.slice(0, 3).join('; ')}`);
+    const row = { id: crypto.randomUUID(), tenant_id: TENANT, version, params: checked.params, status: 'proposed', notes: body.reason,
+      based_on: base.version, created_by: USER.id, created_at: new Date().toISOString(), decided_by: null, decided_at: null, decision_note: null };
+    tables.model_parameters.push(row);
+    logAudit('model_parameters_proposed', 'model_parameters', row.id, { version, based_on: base.version });
+    return row;
+  }
+  const m = /^\/v1\/model-parameters\/([^/]+)\/(preview|decide)$/.exec(path);
+  const row = m && tables.model_parameters.find((r) => r.id === m[1]);
+  if (!m || !row) throw new Error('Preview: not available');
+  if (m[2] === 'decide') throw new Error('a proposal must be decided by someone other than its author (in this preview you are the author)');
+  const seed = newSeed();
+  const pick = (r: Row) => ({ params_version: r.params_version, currency: r.currency, p10: r.p10, p50: r.p50, p90: r.p90, mean: r.mean, confidence: r.confidence });
+  return { current: pick(previewRisk('manual', undefined, seed, false)), proposed: pick(previewRisk('manual', row.params as ModelParams, seed, false)) };
 }
 
 function previewIngest(body: unknown) {
@@ -374,6 +414,7 @@ function previewIngest(body: unknown) {
 }
 
 export async function previewApi(path: string, body: unknown): Promise<unknown> {
+  if (path.startsWith('/v1/model-parameters')) return previewParams(path, body as Row);
   if (path === '/v1/cost-runs') return previewCostRun(body as Row);
   if (path === '/v1/risk-runs') return previewRisk('manual');
   if (path === '/v1/ingest') return previewIngest(body);

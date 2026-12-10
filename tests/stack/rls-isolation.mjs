@@ -297,6 +297,62 @@ const incomplete = await api('/v1/connectors', alice.token, connBody);
 check('incomplete connection details rejected', incomplete.status === 400, `${incomplete.status} ${incomplete.json?.error}`);
 const { error: directConn } = await alice.client.from('connectors').insert({ tenant_id: tA, entity_id: ent?.id, kind: 'microsoft-sentinel', display_name: 'x' });
 check('users cannot create connectors directly', !!directConn);
+// Model parameter governance: owner/admin proposes through the API, another owner or platform admin decides
+const { data: defaultSet } = await vera.client.from('model_parameters').select('params').is('tenant_id', null).eq('status', 'working_default').single();
+const baseParams = { ...defaultSet?.params }; delete baseParams.version;
+const tweaked = structuredClone(baseParams); tweaked.tier1.vulnByControl.UNMANAGED = 0.3;
+const reasonP = 'Stack test: unmanaged hosts breached more often in our incident history';
+const anaProp = await api('/v1/model-parameters', ana.token, { tenant_id: tA, params: tweaked, reason: reasonP });
+check('analyst cannot propose parameters', anaProp.status === 403, String(anaProp.status));
+const badProp = await api('/v1/model-parameters', alice.token, { tenant_id: tA, params: { ...tweaked, tier1: { ...tweaked.tier1, vulnByControl: { ...tweaked.tier1.vulnByControl, UNMANAGED: 3 } } }, reason: reasonP });
+check('invalid parameter values rejected', badProp.status === 400, `${badProp.status} ${badProp.json?.error}`);
+const { error: directParams } = await alice.client.from('model_parameters').insert({ tenant_id: tA, version: 'x', params: tweaked, status: 'approved' });
+check('users cannot write parameter sets directly', !!directParams);
+const prop = await api('/v1/model-parameters', alice.token, { tenant_id: tA, params: tweaked, reason: reasonP });
+check('owner proposes parameter set', prop.status === 201 && prop.json?.status === 'proposed', `${prop.status} ${JSON.stringify(prop.json)?.slice(0, 160)}`);
+const prop2 = await api('/v1/model-parameters', alice.token, { tenant_id: tA, params: tweaked, reason: reasonP });
+check('only one proposal pending at a time', prop2.status === 409, String(prop2.status));
+const rrBefore = await api('/v1/risk-runs', ana.token, { tenant_id: tA });
+check('proposal does not change risk until approved', rrBefore.json?.params_version === defaultSet?.params?.version, rrBefore.json?.params_version);
+const prev = await api(`/v1/model-parameters/${prop.json?.id}/preview`, ana.token, {});
+check('impact preview compares in-force and proposed', prev.status === 200 && prev.json?.proposed?.params_version === prop.json?.version
+  && prev.json?.current?.params_version === defaultSet?.params?.version, `${prev.status} ${JSON.stringify(prev.json)?.slice(0, 160)}`);
+const bobPrev = await api(`/v1/model-parameters/${prop.json?.id}/preview`, bob.token, {});
+check('outsider cannot preview proposal', bobPrev.status === 404, String(bobPrev.status));
+const selfDecide = await api(`/v1/model-parameters/${prop.json?.id}/decide`, alice.token, { approve: true });
+check('author cannot approve own proposal', selfDecide.status === 409, `${selfDecide.status} ${selfDecide.json?.error}`);
+const anaDecide = await api(`/v1/model-parameters/${prop.json?.id}/decide`, ana.token, { approve: true });
+check('analyst cannot approve parameters', anaDecide.status === 409, String(anaDecide.status));
+const bobDecide = await api(`/v1/model-parameters/${prop.json?.id}/decide`, bob.token, { approve: true });
+check('outsider cannot approve parameters', bobDecide.status === 409, String(bobDecide.status));
+const olgaDecide = await api(`/v1/model-parameters/${prop.json?.id}/decide`, olga.token, { approve: true, note: 'reviewed with CISO' });
+check('second owner approves parameters and risk is recomputed', olgaDecide.status === 200 && olgaDecide.json?.risk?.params_version === prop.json?.version,
+  `${olgaDecide.status} ${JSON.stringify(olgaDecide.json)?.slice(0, 160)}`);
+const rrAfter = await api('/v1/risk-runs', ana.token, { tenant_id: tA });
+check('risk runs use the approved set', rrAfter.json?.params_version === prop.json?.version, rrAfter.json?.params_version);
+// a second proposal, withdrawn by its author; then one approved by a platform admin supersedes the first
+const tweaked2 = structuredClone(tweaked); tweaked2.tefWindowDays = 180;
+const propW = await api('/v1/model-parameters', olga.token, { tenant_id: tA, params: tweaked2, reason: reasonP });
+const { error: aliceCancel } = await alice.client.rpc('cancel_model_parameters', { p_id: propW.json?.id });
+check('only the author can withdraw a proposal', !!aliceCancel);
+const { error: olgaCancel } = await olga.client.rpc('cancel_model_parameters', { p_id: propW.json?.id });
+check('author withdraws proposal', propW.status === 201 && !olgaCancel, olgaCancel?.message);
+const propP = await api('/v1/model-parameters', alice.token, { tenant_id: tA, params: tweaked2, reason: reasonP });
+const { data: patList } = await pat.client.rpc('pending_parameter_proposals');
+check('platform admin sees pending proposal', (patList ?? []).some((x) => x.id === propP.json?.id), JSON.stringify(patList)?.slice(0, 120));
+const { data: aliceList } = await alice.client.rpc('pending_parameter_proposals');
+check('customers do not see the cross-tenant queue', (aliceList ?? []).length === 0);
+const patDecide = await api(`/v1/model-parameters/${propP.json?.id}/decide`, pat.token, { approve: true, note: 'agreed with customer' });
+check('platform admin approves parameters', patDecide.status === 200, `${patDecide.status} ${patDecide.json?.error}`);
+const { data: sets } = await vera.client.from('model_parameters').select('version,status').eq('tenant_id', tA);
+check('approval supersedes the previous set', sets?.filter((x) => x.status === 'approved').length === 1
+  && sets?.some((x) => x.version === prop.json?.version && x.status === 'superseded'), JSON.stringify(sets));
+const { data: paramAudit } = await alice.client.from('audit_events').select('action').eq('tenant_id', tA).eq('target_type', 'model_parameters');
+check('parameter decisions are audited', ['model_parameters_proposed', 'model_parameters_approved', 'model_parameters_cancelled', 'model_parameters_superseded']
+  .every((a) => (paramAudit ?? []).some((x) => x.action === a)), JSON.stringify(paramAudit?.map((x) => x.action)));
+const { data: bobSets } = await bob.client.from('model_parameters').select('id').eq('tenant_id', tA);
+check("bob cannot read alice's parameter sets", (bobSets ?? []).length === 0);
+
 await admin.from('fx_rates').delete().eq('rate_date', '2000-01-01').like('source', 'stack-test fixture%');
 
 // Anonymous

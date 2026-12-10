@@ -13,7 +13,9 @@ import { ENGINE_VERSION } from '../src/engine/fair';
 import { buildCostRunRecord, COST_ENGINE_VERSION, CostLineRow, EstimateItemsSchema, FxQuoteApplied } from '../src/engine/costing';
 import { z } from 'zod';
 import { ingest, IngestRequest } from './ingest';
-import { ensureDefaultParams, recomputeRisk, RiskError } from './risk';
+import { computeRisk, ensureDefaultParams, loadParams, recomputeRisk, RiskError } from './risk';
+import { validateProposal } from '../src/engine/paramGovernance';
+import { ModelParamsSchema } from '../src/engine/modelA';
 import { ConnectorError, createConnector, describeAdapters, syncConnector, syncDue } from './connectors';
 
 const env = (name: string) => {
@@ -161,6 +163,94 @@ app.post('/api/v1/risk-runs', requireUser, async (req: AuthedRequest, res: Respo
     if (!run) return res.status(422).json({ error: 'no assets yet: connect a data source or add assets first' });
     res.status(201).json(run);
   } catch (e) { fail(res, e, 'risk run'); }
+});
+
+// ---- Model parameter governance (four-eyes) ------------------------------------------------
+// Owners/admins propose a full parameter set; the API validates it against the engine schema and stores it as 'proposed'.
+// The decision is made by the database function decide_model_parameters with the decider's own token (another owner, or an
+// Aegis platform admin), so the rules hold however it is called. Approval triggers a risk recompute.
+const dbMessage = (e: unknown) => (e instanceof PostgrestError && e.status === 400 ? e.message : null);
+
+app.post('/api/v1/model-parameters', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const body = z.object({
+    tenant_id: z.string().uuid(), params: z.record(z.unknown()), reason: z.string().trim().min(10).max(2000),
+  }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: 'invalid request: a reason of at least 10 characters is required' });
+  try {
+    const m = await membership(user, body.data.tenant_id);
+    if (!m) return res.status(404).json({ error: 'organisation not found' });
+    if (!['owner', 'admin'].includes(m.role)) return res.status(403).json({ error: 'admin role required to propose parameter changes' });
+    const current = await loadParams(db, body.data.tenant_id);
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const count = await db.request<Array<{ id: string }>>(`/model_parameters?tenant_id=eq.${body.data.tenant_id}&select=id`);
+    const version = `params-${day}-${count.length + 1}`;
+    const checked = validateProposal({ ...body.data.params, version }, current);
+    if (!checked.params) return res.status(400).json({ error: 'parameter set is not valid', details: checked.problems });
+    const [row] = await db.request<Array<Record<string, unknown>>>('/model_parameters?select=*', {
+      method: 'POST', prefer: 'return=representation',
+      body: { tenant_id: body.data.tenant_id, version, params: checked.params, status: 'proposed', notes: body.data.reason,
+        based_on: current.version, created_by: user.id },
+    });
+    log(`model parameters ${version} proposed tenant=${body.data.tenant_id}`);
+    res.status(201).json(row);
+  } catch (e) {
+    if (e instanceof PostgrestError && e.status === 409) return res.status(409).json({ error: 'a proposal is already waiting for a decision' });
+    fail(res, e, 'proposal');
+  }
+});
+
+/** Risk with a proposal's parameters, computed but not stored, so the approver sees the effect before deciding. */
+app.post('/api/v1/model-parameters/:id/preview', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  if (!z.string().uuid().safeParse(req.params.id).success) return res.status(400).json({ error: 'invalid id' });
+  if (rateLimited(user.id)) return res.status(429).json({ error: 'too many runs; try again in a few minutes' });
+  try {
+    // Read with the caller's token: RLS decides whether they may see the proposal.
+    const rows = await db.request<Array<{ tenant_id: string | null; params: unknown }>>(
+      `/model_parameters?id=eq.${req.params.id}&select=tenant_id,params`, { token: user.token });
+    if (!rows[0]?.tenant_id) return res.status(404).json({ error: 'proposal not found' });
+    const tenantId = rows[0].tenant_id;
+    if (!user.platformAdmin && !canAnalyse(await membership(user, tenantId))) {
+      return res.status(403).json({ error: 'analyst role required to preview' });
+    }
+    const params = ModelParamsSchema.safeParse(rows[0].params);
+    if (!params.success) return res.status(422).json({ error: 'stored parameter set is not valid' });
+    // Same seed for both, so the difference comes from the parameters and not from sampling noise.
+    const seed = newSeed();
+    const current = await computeRisk(db, tenantId, 'manual', user.id, await loadParams(db, tenantId), seed);
+    const proposed = await computeRisk(db, tenantId, 'manual', user.id, params.data, seed);
+    if (!current || !proposed) return res.status(422).json({ error: 'no assets yet: nothing to compare' });
+    const pick = (r: NonNullable<typeof current>) => ({
+      params_version: r.params_version, currency: r.currency, p10: r.p10, p50: r.p50, p90: r.p90, mean: r.mean, confidence: r.confidence,
+    });
+    res.json({ current: pick(current), proposed: pick(proposed) });
+  } catch (e) { fail(res, e, 'preview'); }
+});
+
+app.post('/api/v1/model-parameters/:id/decide', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const body = z.object({ approve: z.boolean(), note: z.string().trim().max(2000).optional() }).safeParse(req.body);
+  if (!z.string().uuid().safeParse(req.params.id).success || !body.success) return res.status(400).json({ error: 'invalid request' });
+  try {
+    const tenantId = await db.request<string>('/rpc/decide_model_parameters', {
+      method: 'POST', token: user.token,
+      body: { p_id: req.params.id, p_approve: body.data.approve, p_note: body.data.note || null },
+    });
+    log(`model parameters ${req.params.id} ${body.data.approve ? 'approved' : 'rejected'} by ${user.id}`);
+    let risk = null;
+    if (body.data.approve) {
+      try {
+        const run = await recomputeRisk(db, tenantId, 'manual', user.id);
+        risk = run && { id: run.id, p50: run.p50, p90: run.p90, mean: run.mean, currency: run.currency, params_version: run.params_version };
+      } catch (e) { log(`risk recompute after parameter approval failed: ${(e as Error).message}`); }
+    }
+    res.json({ ok: true, risk });
+  } catch (e) {
+    const msg = dbMessage(e);
+    if (msg) return res.status(409).json({ error: msg });
+    fail(res, e, 'decision');
+  }
 });
 
 // ---- Read-only connectors to customer security tools --------------------------------------

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSupabase } from '@/lib/supabase';
 import { apiPost } from '@/lib/api';
 import { useAuth } from '@/components/AuthProvider';
-import type { AssetRisk, BucketPosterior, ModelParams } from '@/engine/modelA';
+import type { AssetRisk, BucketPosterior } from '@/engine/modelA';
 import type { IngestRequest } from '@/engine/ingestSchema';
 
 export interface RiskRun {
@@ -58,11 +58,3 @@ export function useIngest() {
   });
 }
 
-export function useModelParams() {
-  const t = useTenantId();
-  return useQuery(['model-params', t], async () => {
-    const rows = unwrap<Array<{ id: string; tenant_id: string | null; version: string; params: ModelParams; status: string; notes: string | null; created_at: string }>>(
-      await getSupabase().from('model_parameters').select('*').order('created_at', { ascending: false }).limit(20));
-    return rows.find((r) => r.tenant_id === t && r.status !== 'superseded') ?? rows.find((r) => r.tenant_id === null) ?? null;
-  }, { enabled: !!t });
-}

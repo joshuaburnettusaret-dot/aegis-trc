@@ -25,10 +25,14 @@ async function all<T>(db: Postgrest, path: string): Promise<T[]> {
   }
 }
 
-/** Tenant's latest parameter set (approved or working default), else the platform default from code. */
+/**
+ * The parameter set in force for a tenant: its approved set, else the platform working default.
+ * Proposals never take effect until a second person approves them (migration 107).
+ */
 export async function loadParams(db: Postgrest, tenantId: string): Promise<ModelParams> {
   const rows = await db.request<Array<{ params: unknown }>>(
-    `/model_parameters?or=(tenant_id.eq.${tenantId},tenant_id.is.null)&status=neq.superseded&order=tenant_id.nullslast,created_at.desc&limit=1&select=params`);
+    `/model_parameters?or=(and(tenant_id.eq.${tenantId},status.eq.approved),and(tenant_id.is.null,status.eq.working_default))`
+    + '&order=tenant_id.nullslast,created_at.desc&limit=1&select=params');
   const parsed = rows[0] ? ModelParamsSchema.safeParse(rows[0].params) : null;
   return parsed?.success ? parsed.data : DEFAULT_MODEL_PARAMS;
 }
@@ -47,11 +51,23 @@ export class RiskError extends Error {
 }
 
 export async function recomputeRisk(db: Postgrest, tenantId: string, trigger: 'ingest' | 'manual' | 'schedule', userId: string | null) {
+  const row = await computeRisk(db, tenantId, trigger, userId);
+  if (!row) return null;
+  const [saved] = await db.request<Array<{ id: string; created_at: string }>>('/risk_runs?select=id,created_at', {
+    method: 'POST', prefer: 'return=representation', body: row,
+  });
+  return { id: saved.id, created_at: saved.created_at, ...row };
+}
+
+/** Runs Model A and the simulation for a tenant without storing anything. `override` evaluates a proposed parameter set. */
+export async function computeRisk(
+  db: Postgrest, tenantId: string, trigger: 'ingest' | 'manual' | 'schedule', userId: string | null, override?: ModelParams, fixedSeed?: number,
+) {
   const [tenant] = await db.request<Array<{ base_currency: Currency; is_demo: boolean }>>(
     `/tenants?id=eq.${tenantId}&select=base_currency,is_demo`);
   if (!tenant) throw new RiskError(404, 'organisation not found');
   const reporting = tenant.base_currency;
-  const params = await loadParams(db, tenantId);
+  const params = override ?? await loadParams(db, tenantId);
 
   const rawAssets = await all<{
     id: string; entity_id: string; name: string; asset_class: string; primary_control: string; criticality: ModelAsset['criticality'];
@@ -94,7 +110,7 @@ export async function recomputeRisk(db: Postgrest, tenantId: string, trigger: 'i
     if (first[0]) observedSince[id] = first[0].occurred_at;
   }
   const buckets = computePosteriors({ assets, findings, tefEvents, params, valueScale: 1, observedSince });
-  const seed = newSeed();
+  const seed = fixedSeed ?? newSeed();
   const sim = simulatePortfolio(buckets, 20000, seed);
   if (!sim) return null;
   const entityIds = [...new Set(buckets.map((b) => b.entity_id))];
@@ -130,8 +146,5 @@ export async function recomputeRisk(db: Postgrest, tenantId: string, trigger: 'i
       assetsTotal: assets.length, assetsScanned: assets.filter((a) => a.scanned).length, tefEvents: tefEvents.length,
     },
   };
-  const [saved] = await db.request<Array<{ id: string; created_at: string }>>('/risk_runs?select=id,created_at', {
-    method: 'POST', prefer: 'return=representation', body: row,
-  });
-  return { id: saved.id, created_at: saved.created_at, ...row };
+  return row;
 }
