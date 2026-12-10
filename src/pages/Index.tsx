@@ -1,29 +1,32 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { AlertTriangle, Activity, Database, LogOut, Puzzle, FileText } from 'lucide-react';
-import { ReportsView } from '@/components/ReportsView';
 import { TrendChart } from '@/components/TrendChart';
 import { CostOverviewCard } from '@/components/CostOverviewCard';
-import { ConfigurationProfile } from '@/components/ConfigurationProfile';
-import { TechnicalDebtTracker } from '@/components/TechnicalDebtTracker';
-import { CRQQuantificationEngine } from '@/components/CRQQuantificationEngine';
-import { MonteCarloSimulator } from '@/components/MonteCarloSimulator';
-import { CRQModelTemplateEngine } from '@/components/CRQModelTemplateEngine';
-import { RiskDataOntologyNormalizer } from '@/components/RiskDataOntologyNormalizer';
-import { ThreatAssetCorrelationEngine } from '@/components/ThreatAssetCorrelationEngine';
-import { RiskDataVersionControl } from '@/components/RiskDataVersionControl';
-import { IntegrationMarketplace } from '@/components/IntegrationMarketplace';
 import { LicenseDisplay } from '@/components/LicenseDisplay';
 import { useAuth } from '@/components/AuthProvider';
 import { AssetInventory } from '@/components/crq/AssetInventory';
 import { EventsView, EventsTable } from '@/components/crq/EventsView';
 import { MembersPanel } from '@/components/crq/MembersPanel';
 import { AuditLogView } from '@/components/crq/AuditLogView';
+import { ScenarioWorkspace } from '@/components/crq/ScenarioWorkspace';
+import { OrganisationSettings, CurrencyApprovals } from '@/components/crq/OrganisationSettings';
 import { TenantSwitcher } from '@/components/crq/TenantSwitcher';
 import { SampleDataNotice, EmptyState } from '@/components/crq/SampleDataNotice';
 import { useAssets, useEntities, useEvents, useSimulationRuns, formatMoney } from '@/hooks/useCrqData';
+
+// Sample-content screens load on demand, when their tab is opened.
+const ReportsView = lazy(() => import('@/components/ReportsView').then((m) => ({ default: m.ReportsView })));
+const ConfigurationProfile = lazy(() => import('@/components/ConfigurationProfile').then((m) => ({ default: m.ConfigurationProfile })));
+const TechnicalDebtTracker = lazy(() => import('@/components/TechnicalDebtTracker').then((m) => ({ default: m.TechnicalDebtTracker })));
+const CRQQuantificationEngine = lazy(() => import('@/components/CRQQuantificationEngine').then((m) => ({ default: m.CRQQuantificationEngine })));
+const CRQModelTemplateEngine = lazy(() => import('@/components/CRQModelTemplateEngine').then((m) => ({ default: m.CRQModelTemplateEngine })));
+const RiskDataOntologyNormalizer = lazy(() => import('@/components/RiskDataOntologyNormalizer').then((m) => ({ default: m.RiskDataOntologyNormalizer })));
+const ThreatAssetCorrelationEngine = lazy(() => import('@/components/ThreatAssetCorrelationEngine').then((m) => ({ default: m.ThreatAssetCorrelationEngine })));
+const RiskDataVersionControl = lazy(() => import('@/components/RiskDataVersionControl').then((m) => ({ default: m.RiskDataVersionControl })));
+const IntegrationMarketplace = lazy(() => import('@/components/IntegrationMarketplace').then((m) => ({ default: m.IntegrationMarketplace })));
 
 export default function Dashboard() {
   const [activeTab, setActiveTab] = useState('overview');
@@ -90,6 +93,7 @@ export default function Dashboard() {
         </div>
 
         {/* Main Content Tabs */}
+        <Suspense fallback={<p className="text-slate-400">Loading…</p>}>
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
           <TabsList className="grid w-full grid-cols-10 bg-slate-800/50 border border-slate-700">
             <TabsTrigger value="overview" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
@@ -163,11 +167,10 @@ export default function Dashboard() {
 
           <TabsContent value="crq" className="space-y-6">
             <div className="grid grid-cols-1 gap-6">
-              {/* CRQ Analytics Section */}
-              <SampleDataNotice what="The simulator and model screens in this tab (the real FAIR engine arrives in Phase 2)" />
+              <ScenarioWorkspace />
+              <SampleDataNotice what="The model-template and quantification screens below" />
               <div className="space-y-6">
                 <CRQQuantificationEngine />
-                <MonteCarloSimulator />
                 <CRQModelTemplateEngine />
               </div>
               
@@ -209,10 +212,13 @@ export default function Dashboard() {
           </TabsContent>
 
           <TabsContent value="config" className="space-y-6">
-            <SampleDataNotice what="Configuration" />
+            <OrganisationSettings />
+            <CurrencyApprovals />
+            <SampleDataNotice what="The configuration profile below" />
             <ConfigurationProfile />
           </TabsContent>
         </Tabs>
+        </Suspense>
       </div>
     </div>
   );

@@ -1,0 +1,24 @@
+import { getSupabase, IS_PREVIEW } from '@/lib/supabase';
+import { previewApi } from '@/lib/previewClient';
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public details?: unknown) {
+    super(message);
+  }
+}
+
+/** Calls the AEGIS-TRC API service (same origin, /api) with the signed-in user's token. */
+export async function apiPost<T>(path: string, body: unknown): Promise<T> {
+  if (IS_PREVIEW) return previewApi(path, body) as Promise<T>;
+  const { data } = await getSupabase().auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new ApiError(401, 'Please sign in again');
+  const res = await fetch(`/api${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, json.error ?? `Request failed (${res.status})`, json.details);
+  return json as T;
+}

@@ -4,6 +4,9 @@
  * Nothing is persisted and no network calls are made.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { buildRunRecord, FairInputsSchema, RunRequestSchema } from '@/engine/scenario';
+import { newSeed } from '@/engine/random';
+import { starterBucketInput } from '@/engine/starterPriors';
 
 type Row = Record<string, any>;
 
@@ -89,15 +92,31 @@ const audit: Row[] = [...entities, ...assets].map((r, n) => ({
   target_type: 'entity_id' in r ? 'assets' : 'entities', target_id: r.id, details: { name: r.name }, created_at: r.created_at,
 }));
 
+const bucketValue = (entityId: string, bucket: string) => assets
+  .filter((a) => a.entity_id === entityId && `${a.asset_class}:${a.primary_control}` === bucket)
+  .reduce((s, a) => s + (a.value_estimate ?? 0), 0);
+const scenario = (n: number, ent: string, name: string, buckets: string[]) => ({
+  id: id('f', n), tenant_id: TENANT, entity_id: E(ent), name, description: null, buckets, created_by: USER.id,
+  fair_inputs: { currency: 'EUR', years: 1, buckets: buckets.map((b) => starterBucketInput(b, bucketValue(E(ent), b))) },
+  created_at: iso(10 * day), updated_at: iso(10 * day),
+});
+const scenarios: Row[] = [
+  scenario(1, 'Fund', 'Member records breach', ['DATA_STORE:COMPENSATING_CONTROL', 'EXT_WEB:UNMANAGED', 'INT_SERVER:LEGACY_UNSUPPORTED']),
+  scenario(2, 'Finance', 'Treasury portal compromise', ['EXT_WEB:PATCH_MANAGED', 'IDENTITY_INFRA:EDR_COVERED']),
+];
+
+const tenant: Row = { id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', is_demo: true, base_currency: 'EUR', rollout_status: 'onboarding' };
+
 const tables: Record<string, Row[]> = {
-  tenants: [{ id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', is_demo: true, base_currency: 'EUR' }],
+  tenants: [tenant],
+  currency_change_requests: [],
   tenant_members: members,
   asset_classes: assetClasses,
   control_classes: controlClasses,
   entities,
   assets,
   canonical_events: events,
-  scenarios: [],
+  scenarios,
   simulation_runs: [],
   audit_events: audit,
   fx_rates: [],
@@ -162,10 +181,47 @@ class Query implements PromiseLike<Result> {
   }
 }
 
-function rpc(fn: string, _args: Row = {}): Promise<Result> {
+const ok = (data: any = null): Promise<Result> => Promise.resolve({ data, error: null });
+const no = (message: string): Promise<Result> => Promise.resolve({ data: null, error: { message } });
+const logAudit = (action: string, target_type: string, target_id: string, details: Row) =>
+  audit.unshift({ id: audit.length + 1, tenant_id: TENANT, actor_id: USER.id, action, target_type, target_id, details, created_at: new Date().toISOString() });
+
+function rpc(fn: string, args: Row = {}): Promise<Result> {
+  const requests = tables.currency_change_requests;
+  const pending = requests.find((r) => r.status === 'pending');
   switch (fn) {
     case 'my_tenants':
-      return Promise.resolve({ data: [{ tenant_id: TENANT, name: 'Demo Country Portfolio', slug: 'demo-portfolio', role: 'owner', is_demo: true, base_currency: 'EUR' }], error: null });
+      return ok([{ tenant_id: TENANT, name: tenant.name, slug: tenant.slug, role: 'owner', is_demo: true,
+        base_currency: tenant.base_currency, rollout_status: tenant.rollout_status }]);
+    case 'set_reporting_currency':
+      if (tenant.rollout_status !== 'onboarding') return no('rollout is complete: submit a currency change request for approval');
+      logAudit('update', 'tenants', TENANT, { base_currency: { from: tenant.base_currency, to: args.p_currency } });
+      tenant.base_currency = args.p_currency;
+      return ok();
+    case 'complete_rollout':
+      tenant.rollout_status = 'active';
+      logAudit('update', 'tenants', TENANT, { rollout_status: 'active' });
+      return ok();
+    case 'request_currency_change': {
+      if (tenant.rollout_status === 'onboarding') return no('still onboarding: change the currency directly');
+      if (pending) return no('a request is already pending');
+      if (String(args.p_reason ?? '').length < 10) return no('reason must be at least 10 characters');
+      const r = { id: crypto.randomUUID(), tenant_id: TENANT, from_currency: tenant.base_currency, to_currency: args.p_currency,
+        reason: args.p_reason, status: 'pending', requested_by: USER.id, requested_at: new Date().toISOString(),
+        decided_by: null, decided_at: null, decision_note: null };
+      requests.push(r);
+      logAudit('currency_change_requested', 'currency_change_requests', r.id, { from: r.from_currency, to: r.to_currency });
+      return ok(r.id);
+    }
+    case 'decide_currency_change':
+      return no('a request must be decided by a different owner or by the Aegis team (in this preview you are the requester)');
+    case 'cancel_currency_change':
+      if (!pending) return no('no pending request of yours');
+      pending.status = 'cancelled';
+      logAudit('currency_change_cancelled', 'currency_change_requests', pending.id, {});
+      return ok();
+    case 'pending_currency_requests':
+      return ok([]);
     case 'tenant_roster':
       return Promise.resolve({
         data: tables.tenant_members.map((m) => ({ ...m, email: m.user_id === USER.id ? USER.email : m.email, last_sign_in_at: new Date().toISOString() })),
@@ -182,6 +238,28 @@ type AuthCb = (event: string, session: any) => void;
 const listeners = new Set<AuthCb>();
 let session: any = { access_token: 'preview', token_type: 'bearer', user: USER, expires_in: 3600 };
 const emit = (event: string) => listeners.forEach((cb) => cb(event, session));
+
+/** Preview stand-in for the API service: runs the same FAIR engine in the browser. */
+export async function previewApi(path: string, body: unknown): Promise<unknown> {
+  if (path !== '/v1/simulations') throw new Error('Preview: not available');
+  const req = RunRequestSchema.parse(body);
+  const sc = scenarios.find((x) => x.id === req.scenario_id);
+  if (!sc) throw new Error('scenario not found');
+  const inputs = FairInputsSchema.safeParse(sc.fair_inputs);
+  if (!inputs.success) throw new Error('scenario inputs are incomplete');
+  const to = tenant.base_currency;
+  // Illustrative rate for the offline preview only; the real service uses the latest ECB reference rate.
+  const rate = inputs.data.currency === to ? 1 : inputs.data.currency === 'EUR' ? 1.08 : 1 / 1.08;
+  const source = inputs.data.currency === to ? 'same currency' : 'preview illustrative rate (not ECB)';
+  const { row } = buildRunRecord({
+    tenantId: TENANT, scenarioId: sc.id, userId: USER.id, inputs: inputs.data, iterations: req.iterations,
+    seed: req.seed ?? newSeed(), isDemo: true,
+    fx: { from: inputs.data.currency, to, rate, date: new Date().toISOString().slice(0, 10), source },
+  });
+  const saved = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...row };
+  tables.simulation_runs.push(saved);
+  return saved;
+}
 
 export const previewClient = {
   from: (table: string) => new Query(table),

@@ -11,6 +11,7 @@ export interface TenantMembership {
   role: TenantRole;
   is_demo: boolean;
   base_currency: 'USD' | 'EUR';
+  rollout_status: 'onboarding' | 'active';
 }
 
 export interface User {
