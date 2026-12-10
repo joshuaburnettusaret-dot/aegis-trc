@@ -117,7 +117,7 @@ export function analyticMean(input: Pick<ScenarioInput, 'buckets' | 'years'>): n
   }, 0);
 }
 
-function quantile(sorted: Float64Array, q: number): number {
+export function quantile(sorted: Float64Array, q: number): number {
   if (sorted.length === 0) return 0;
   const pos = (sorted.length - 1) * q;
   const lo = Math.floor(pos);
@@ -204,7 +204,7 @@ export function simulate(raw: unknown): SimulationResult {
   };
 }
 
-function exceedanceCurve(sorted: Float64Array, points = 40) {
+export function exceedanceCurve(sorted: Float64Array, points = 40) {
   const n = sorted.length;
   const max = sorted[n - 1];
   if (!(max > 0)) return [{ loss: 0, probability: 0 }];
@@ -227,7 +227,7 @@ function exceedanceCurve(sorted: Float64Array, points = 40) {
   return out;
 }
 
-function logHistogram(positive: Float64Array, bins = 30) {
+export function logHistogram(positive: Float64Array, bins = 30) {
   if (positive.length === 0) return [];
   const lo = Math.log10(Math.max(positive[0], 1));
   const hi = Math.log10(positive[positive.length - 1]);

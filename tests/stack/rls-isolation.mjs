@@ -187,6 +187,50 @@ const { data: curAudit } = await alice.client.from('audit_events').select('actio
 check('currency decisions audited', (curAudit ?? []).filter((a) => a.target_type === 'currency_change_requests').length >= 4,
   JSON.stringify(curAudit?.map((a) => `${a.target_type}:${a.action}`)));
 
+// Costing: cost lines with quote ranges, insert-only actuals, engine-only estimate runs
+const { data: line1, error: line1Err } = await ana.client.from('cost_lines').insert({
+  tenant_id: tA, component: 'labor', name: 'Security engineer', unit: 'hour', currency: 'EUR',
+  quote_low: 40, quote_high: 90, quote_source: 'Two local vendor quotes, Nov 2026',
+}).select().single();
+check('analyst adds cost line', !line1Err && !!line1, line1Err?.message);
+const { error: badLine } = await ana.client.from('cost_lines').insert({
+  tenant_id: tA, component: 'labor', name: 'Inverted', unit: 'hour', currency: 'EUR', quote_low: 90, quote_high: 40, quote_source: 'x quote',
+});
+check('inverted quote range rejected', !!badLine);
+const { error: veraLine } = await vera.client.from('cost_lines').insert({
+  tenant_id: tA, component: 'hardware', name: 'Firewall', unit: 'device', currency: 'EUR', quote_low: 1, quote_high: 2, quote_source: 'list price',
+});
+check('viewer cannot add cost lines', !!veraLine);
+const { data: act, error: actErr } = await ana.client.from('cost_actuals').insert({
+  tenant_id: tA, cost_line_id: line1?.id, unit_cost: 62, quantity: 120, currency: 'EUR', incurred_on: '2026-11-30',
+  document_type: 'invoice', source_ref: 'INV-2026-114',
+}).select().single();
+check('analyst records cost actual', !actErr, actErr?.message);
+await ana.client.from('cost_actuals').update({ unit_cost: 1 }).eq('id', act?.id);
+const { data: actAfter } = await ana.client.from('cost_actuals').select('unit_cost').eq('id', act?.id).single();
+check('cost actuals are immutable', Number(actAfter?.unit_cost) === 62);
+const { data: bobLines } = await bob.client.from('cost_lines').select('id').eq('tenant_id', tA);
+check("bob cannot read alice's cost lines", (bobLines ?? []).length === 0);
+const { data: est, error: estErr } = await ana.client.from('cost_estimates').insert({
+  tenant_id: tA, entity_id: ent?.id, name: 'Portal hardening',
+  items: [{ cost_line_id: line1?.id, quantity_low: 200, quantity_high: 400 }],
+}).select().single();
+check('analyst creates estimate', !estErr, estErr?.message);
+const { error: directCost } = await ana.client.from('cost_estimate_runs').insert({
+  tenant_id: tA, estimate_id: est?.id, engine_version: 'forged', iterations: 1, inputs_snapshot: {}, currency: 'EUR',
+  p10: 0, p50: 0, p90: 0, basis: 'forged',
+});
+check('users cannot write cost runs directly', !!directCost);
+const costRun = await api('/v1/cost-runs', ana.token, { estimate_id: est?.id, iterations: 5000, seed: 9 });
+check('analyst runs cost estimate via api', costRun.status === 201 && costRun.json?.engine_version?.startsWith('cost-mc-'),
+  `${costRun.status} ${JSON.stringify(costRun.json)?.slice(0, 200)}`);
+check('cost run records basis and evidence', costRun.json?.basis === 'vendor_quote'
+  && costRun.json?.results?.evidence?.[0]?.actuals === 1 && Number(costRun.json?.p90) >= Number(costRun.json?.p10));
+const veraCost = await api('/v1/cost-runs', vera.token, { estimate_id: est?.id, iterations: 2000 });
+check('viewer cannot run cost estimates', veraCost.status === 403, String(veraCost.status));
+const bobCost = await api('/v1/cost-runs', bob.token, { estimate_id: est?.id, iterations: 2000 });
+check('outsider cannot run cost estimates', bobCost.status === 404, String(bobCost.status));
+
 // Anonymous
 const { data: anonData } = await anon.from('assets').select('id');
 check('anonymous sees nothing', (anonData ?? []).length === 0);

@@ -1,6 +1,6 @@
 /**
  * AEGIS-TRC API service.
- * Runs the FAIR engine server-side and is the only writer of simulation_runs.
+ * Runs the FAIR and costing engines server-side and is the only writer of simulation_runs and cost_estimate_runs.
  * Authorisation: the caller's JWT is verified here, and reads go through PostgREST with that JWT so RLS applies.
  */
 import express, { NextFunction, Request, Response } from 'express';
@@ -10,6 +10,8 @@ import { latestRate, refreshEcbRates } from './fx';
 import { FairInputsSchema, RunRequestSchema, buildRunRecord, Currency } from '../src/engine/scenario';
 import { newSeed } from '../src/engine/random';
 import { ENGINE_VERSION } from '../src/engine/fair';
+import { buildCostRunRecord, COST_ENGINE_VERSION, CostLineRow, EstimateItemsSchema, FxQuoteApplied } from '../src/engine/costing';
+import { z } from 'zod';
 
 const env = (name: string) => {
   const v = process.env[name];
@@ -44,7 +46,7 @@ const rateLimited = (userId: string) => {
   return false;
 };
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, engine: ENGINE_VERSION }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, engine: ENGINE_VERSION, costEngine: COST_ENGINE_VERSION }));
 
 app.post('/api/v1/simulations', requireUser, async (req: AuthedRequest, res: Response) => {
   const user = req.user!;
@@ -94,6 +96,73 @@ app.post('/api/v1/simulations', requireUser, async (req: AuthedRequest, res: Res
     }
     log(`error: ${(e as Error).stack}`);
     res.status(500).json({ error: 'simulation failed' });
+  }
+});
+
+const CostRunRequestSchema = z.object({
+  estimate_id: z.string().uuid(),
+  iterations: z.number().int().min(1000).max(100000).default(10000),
+  seed: z.number().int().min(0).max(0xffffffff).optional(),
+});
+
+app.post('/api/v1/cost-runs', requireUser, async (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const parsed = CostRunRequestSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'invalid request', details: parsed.error.issues });
+  if (rateLimited(user.id)) return res.status(429).json({ error: 'too many runs; try again in a few minutes' });
+
+  try {
+    const estimates = await db.request<Array<{ id: string; tenant_id: string; items: unknown }>>(
+      `/cost_estimates?id=eq.${parsed.data.estimate_id}&select=id,tenant_id,items`, { token: user.token });
+    const estimate = estimates[0];
+    if (!estimate) return res.status(404).json({ error: 'estimate not found' });
+
+    const memberships = await db.request<Array<{ tenant_id: string; role: string; base_currency: Currency; is_demo: boolean }>>(
+      '/rpc/my_tenants', { token: user.token, method: 'POST', body: {} });
+    const m = memberships.find((t) => t.tenant_id === estimate.tenant_id);
+    if (!m || !['owner', 'admin', 'analyst'].includes(m.role)) {
+      return res.status(403).json({ error: 'analyst role required to run estimates' });
+    }
+
+    const items = EstimateItemsSchema.safeParse(estimate.items);
+    if (!items.success) return res.status(422).json({ error: 'estimate items are incomplete', details: items.error.issues });
+
+    const ids = [...new Set(items.data.map((i) => i.cost_line_id))];
+    const inList = `(${ids.join(',')})`;
+    const lines = await db.request<CostLineRow[]>(
+      `/cost_lines?id=in.${inList}&tenant_id=eq.${estimate.tenant_id}&select=id,name,component,unit,currency,quote_low,quote_high,quote_source`,
+      { token: user.token });
+    if (lines.length !== ids.length) return res.status(422).json({ error: 'estimate refers to cost lines that no longer exist' });
+    const actuals = await db.request<Array<{ cost_line_id: string }>>(
+      `/cost_actuals?cost_line_id=in.${inList}&tenant_id=eq.${estimate.tenant_id}&select=cost_line_id`, { token: user.token });
+    const actualsCount: Record<string, number> = {};
+    for (const a of actuals) actualsCount[a.cost_line_id] = (actualsCount[a.cost_line_id] ?? 0) + 1;
+
+    const reporting = m.base_currency;
+    const fx: FxQuoteApplied[] = [];
+    for (const cur of new Set(lines.map((l) => l.currency))) {
+      if (cur === reporting) continue;
+      const quote = await latestRate(db, cur, reporting);
+      if (!quote) return res.status(503).json({ error: `no ${cur}/${reporting} exchange rate available yet` });
+      fx.push({ from: cur, to: reporting, rate: quote.rate, date: quote.date, source: quote.source });
+    }
+
+    const { row, result } = buildCostRunRecord({
+      tenantId: estimate.tenant_id, estimateId: estimate.id, userId: user.id, items: items.data, lines,
+      reporting, fx, actualsCount, iterations: parsed.data.iterations, seed: parsed.data.seed ?? newSeed(), isDemo: m.is_demo,
+    });
+    const [saved] = await db.request<Array<{ id: string; created_at: string }>>('/cost_estimate_runs?select=id,created_at', {
+      method: 'POST', prefer: 'return=representation', body: row,
+    });
+    log(`cost run ${saved.id} tenant=${estimate.tenant_id} estimate=${estimate.id} items=${items.data.length} ms=${result.durationMs}`);
+    res.status(201).json({ id: saved.id, created_at: saved.created_at, ...row });
+  } catch (e) {
+    if (e instanceof PostgrestError) {
+      log(`postgrest ${e.status}: ${e.message}`);
+      return res.status(e.status === 401 ? 401 : 502).json({ error: 'database request failed' });
+    }
+    log(`error: ${(e as Error).stack}`);
+    res.status(500).json({ error: 'cost estimate failed' });
   }
 });
 
