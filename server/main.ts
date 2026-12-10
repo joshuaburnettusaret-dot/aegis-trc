@@ -19,6 +19,8 @@ import { ModelParamsSchema } from '../src/engine/modelA';
 import { refreshEpss, refreshKev } from './threatIntel';
 import { ConnectorError, createConnector, describeAdapters, syncConnector, syncDue } from './connectors';
 import { alreadyRegistered, GoTrueAdmin, GoTrueError } from './gotrue';
+import { collectStatus } from './status';
+import { timingSafeEqual } from 'node:crypto';
 
 const env = (name: string) => {
   const v = process.env[name];
@@ -68,6 +70,21 @@ setInterval(() => {
 }, 10 * 60 * 1000).unref();
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, engine: ENGINE_VERSION, costEngine: COST_ENGINE_VERSION }));
+
+// Monitoring: every dependency's state. Needs STATUS_TOKEN (a long random value) as a bearer token.
+const STATUS_TOKEN = process.env.STATUS_TOKEN ?? '';
+app.get('/api/health/status', async (req, res) => {
+  const given = Buffer.from(req.header('authorization')?.replace(/^Bearer\s+/i, '') ?? '');
+  const want = Buffer.from(STATUS_TOKEN);
+  if (STATUS_TOKEN.length < 16 || given.length !== want.length || !timingSafeEqual(given, want)) {
+    return res.status(404).json({ error: 'not found' });
+  }
+  const report = await collectStatus({
+    db, authUrl: process.env.AUTH_URL ?? 'http://auth:9999', threatIntel: process.env.THREAT_INTEL !== 'off',
+    backupDir: process.env.BACKUP_STATUS_DIR || undefined,
+  });
+  res.status(report.status === 'fail' ? 503 : 200).json(report);
+});
 
 app.post('/api/v1/simulations', requireUser, async (req: AuthedRequest, res: Response) => {
   const user = req.user!;

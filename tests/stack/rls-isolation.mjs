@@ -571,6 +571,14 @@ const badText = await badJson.text();
 check('API errors are JSON without stack traces', badJson.status === 400 && badText.startsWith('{') && !/\bat |node_modules|\/app\//.test(badText), badText.slice(0, 120));
 const anonIngest = await fetch(`${url}/api/v1/ingest`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
 check('ingest requires sign-in before reading the body', anonIngest.status === 401);
+const statusNoToken = await fetch(`${url}/api/health/status`);
+check('monitoring status is hidden without its token', statusNoToken.status === 404);
+if (process.env.STATUS_TOKEN) {
+  const st = await fetch(`${url}/api/health/status`, { headers: { authorization: `Bearer ${process.env.STATUS_TOKEN}` } });
+  const sj = await st.json().catch(() => ({}));
+  check('monitoring status reports each dependency', [200, 503].includes(st.status) && Array.isArray(sj.checks)
+    && sj.checks.some((c) => c.name === 'database' && c.status === 'ok'), JSON.stringify(sj).slice(0, 200));
+}
 const selfSignup = await fetch(`${url}/auth/v1/signup`, { method: 'POST', headers: { 'content-type': 'application/json', apikey: anonKey },
   body: JSON.stringify({ email: `self-${run}@example.test`, password: 'self-signup-password' }) });
 check('self sign-up is closed at the gateway', selfSignup.status === 403);

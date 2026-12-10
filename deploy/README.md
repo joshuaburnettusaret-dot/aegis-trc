@@ -20,10 +20,18 @@ Then open `SITE_URL` and sign in. Optional walkthrough data: `./seed-demo.sh adm
 - Put a TLS reverse proxy (Caddy, Traefik or nginx with Let's Encrypt) in front of port `HTTP_PORT`. Only that port is published; Postgres, auth and REST are internal.
 - Self sign-up is closed (the gateway refuses `/auth/v1/signup`, `/otp`, `/magiclink`). Accounts come from invitations (Access Control), `bootstrap.sh`, or a registered SSO identity provider.
 - Migrations in `supabase/migrations` run on every `up` and are applied once each.
-- Backups: `pg_dump` daily into `BACKUP_DIR`, kept `BACKUP_KEEP_DAYS` days. Copy them off the host. The `backup` container reports unhealthy when no good backup is newer than 26 hours.
 - Gateway defaults: CSP, frame denial, HSTS (effective once your TLS proxy serves HTTPS), and a sign-in limit of 30 attempts a minute per client address (burst 20). Behind a TLS proxy, every client shares the proxy's address unless you forward the real one, so raise the limit in `nginx/default.conf.template` for large sites.
 - Keep `.env` secret. Rotating `JWT_SECRET` requires regenerating `ANON_KEY` and `SERVICE_ROLE_KEY` and signs everyone out.
 - Upgrades: `git pull && docker compose up -d --build`.
+
+## Backups, restore checks and monitoring
+
+- **Backups.** `pg_dump` daily into `BACKUP_DIR`, kept `BACKUP_KEEP_DAYS` days (written to a temp file first, so a failed dump never looks like a good one).
+- **Restore check.** Every `RESTORE_CHECK_DAYS` days (default 7) the newest backup is restored into a scratch database, key tables are compared with the live database, and the result goes to `BACKUP_DIR/restore-check.json`. Run one now: `docker compose exec backup bash /verify-restore.sh`. The `backup` container is unhealthy when no good backup is newer than 26 hours or the last restore check failed.
+- **Off-host copies (do this in production).** `docker compose --profile offsite up -d` copies backups every `OFFSITE_INTERVAL_HOURS` (6) to S3-compatible storage (AWS S3, Backblaze B2, Wasabi, MinIO...), encrypted before they leave the server with rclone crypt, kept `OFFSITE_KEEP_DAYS` (90). Set `OFFSITE_PASSPHRASE` (store a copy outside the server: without it the copies cannot be read), `OFFSITE_S3_ENDPOINT`, `OFFSITE_S3_REGION`, `OFFSITE_S3_ACCESS_KEY_ID`, `OFFSITE_S3_SECRET_ACCESS_KEY`, `OFFSITE_S3_BUCKET_PATH` (e.g. `bucket/aegis-trc`). Use a bucket key that can write but not delete if the provider supports object lock.
+- **Restore a backup.** Stop `api`, then `docker compose exec backup pg_restore --clean --if-exists --no-owner -d postgres /backups/aegis-trc-<time>.dump`, then start `api`. From off-host: `rclone copy vault:aegis-trc-<time>.dump .` with the same `OFFSITE_*` settings.
+- **Monitoring.** `GET /api/health/status` with `Authorization: Bearer $STATUS_TOKEN` (from `gen-keys.sh`) returns `ok`/`warn`/`fail` for the database, sign-in service, exchange rates, CISA KEV, FIRST EPSS, connectors, backups and the restore check; `fail` answers HTTP 503. Point an uptime monitor (Uptime Kuma, Better Stack, Zabbix, Prometheus blackbox) at it every 5 minutes and alert on non-200, and on `"status":"warn"` if you want early warnings. `GET /healthz` is the unauthenticated liveness check. Docker health checks cover db, auth, api and backup.
+- **Outbound hosts** the API needs: `www.ecb.europa.eu` (exchange rates), `www.cisa.gov` or `raw.githubusercontent.com` (KEV), `api.first.org` (EPSS), plus your connectors' vendor APIs. Check `/api/health/status` after installing to confirm the feeds load.
 
 ## Sign-in: invitations, two-factor, SSO
 

@@ -18,7 +18,8 @@ echo "POSTGRES_PASSWORD=$POSTGRES_PASSWORD"
 echo "JWT_SECRET=$JWT_SECRET"
 echo "ANON_KEY=$(sign "{\"role\":\"anon\",\"iss\":\"aegis-trc\",\"iat\":$IAT,\"exp\":$EXP}" "$JWT_SECRET")"
 echo "SERVICE_ROLE_KEY=$(sign "{\"role\":\"service_role\",\"iss\":\"aegis-trc\",\"iat\":$IAT,\"exp\":$EXP}" "$JWT_SECRET")"
-echo "CONNECTOR_KEY=$(openssl rand -hex 32)"   # encrypts read-only connector credentials at rest
+echo "CONNECTOR_KEY=$(openssl rand -hex 32)"
+echo "STATUS_TOKEN=$(openssl rand -hex 24)"   # bearer token for /api/health/status (monitoring)   # encrypts read-only connector credentials at rest
 # SAML SSO signing key (RSA 2048, PKCS#1 DER, base64). Turns on enterprise SSO.
 SAML_KEY=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -quiet | openssl rsa -outform DER -traditional 2>/dev/null | openssl base64 -A)
 echo "SAML_ENABLED=true"
