@@ -8,7 +8,6 @@ import { LoginForm } from '@/components/LoginForm';
 import Dashboard from '@/pages/Index';
 import { lazy, Suspense } from 'react';
 // Rarely visited pages load on demand to keep the main bundle small.
-const ManagementConsole = lazy(() => import('@/pages/ManagementConsole'));
 const AdminDashboard = lazy(() => import('@/components/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
 const TrustPage = lazy(() => import('@/components/pages/TrustPage').then((m) => ({ default: m.TrustPage })));
 import { ResetPassword } from '@/components/ResetPassword';
@@ -45,7 +44,6 @@ function AppRoutes() {
           {user.isPlatformAdmin && (
             <>
               <Route path="/admin" element={<AdminDashboard />} />
-              <Route path="/management" element={<ManagementConsole />} />
             </>
           )}
           {tenants.length === 0 ? (

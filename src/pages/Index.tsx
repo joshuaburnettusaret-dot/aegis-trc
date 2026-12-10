@@ -1,11 +1,11 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { AlertTriangle, Activity, Database, LogOut, Puzzle, FileText } from 'lucide-react';
-import { TrendChart } from '@/components/TrendChart';
-import { CostOverviewCard } from '@/components/CostOverviewCard';
-import { LicenseDisplay } from '@/components/LicenseDisplay';
+import { RiskTrendCard, EventsByTierCard } from '@/components/crq/OverviewCharts';
+import { SecurityDebt } from '@/components/crq/SecurityDebt';
 import { useAuth } from '@/components/AuthProvider';
 import { AssetInventory } from '@/components/crq/AssetInventory';
 import { EventsView, EventsTable } from '@/components/crq/EventsView';
@@ -23,21 +23,13 @@ import { SignInSecurity } from '@/components/auth/TwoFactor';
 import { SsoPanel } from '@/components/auth/SsoPanel';
 import { IncidentLosses } from '@/components/crq/IncidentLosses';
 import { TenantSwitcher } from '@/components/crq/TenantSwitcher';
-import { SampleDataNotice, EmptyState } from '@/components/crq/SampleDataNotice';
+import { EmptyState } from '@/components/crq/SampleDataNotice';
 import { useAssets, useEntities, useEvents, useSimulationRuns, formatMoney } from '@/hooks/useCrqData';
 
-// Sample-content screens load on demand, when their tab is opened.
-const ReportsView = lazy(() => import('@/components/ReportsView').then((m) => ({ default: m.ReportsView })));
-const ConfigurationProfile = lazy(() => import('@/components/ConfigurationProfile').then((m) => ({ default: m.ConfigurationProfile })));
-const TechnicalDebtTracker = lazy(() => import('@/components/TechnicalDebtTracker').then((m) => ({ default: m.TechnicalDebtTracker })));
-const CRQQuantificationEngine = lazy(() => import('@/components/CRQQuantificationEngine').then((m) => ({ default: m.CRQQuantificationEngine })));
-const CRQModelTemplateEngine = lazy(() => import('@/components/CRQModelTemplateEngine').then((m) => ({ default: m.CRQModelTemplateEngine })));
-const RiskDataOntologyNormalizer = lazy(() => import('@/components/RiskDataOntologyNormalizer').then((m) => ({ default: m.RiskDataOntologyNormalizer })));
-const ThreatAssetCorrelationEngine = lazy(() => import('@/components/ThreatAssetCorrelationEngine').then((m) => ({ default: m.ThreatAssetCorrelationEngine })));
-const RiskDataVersionControl = lazy(() => import('@/components/RiskDataVersionControl').then((m) => ({ default: m.RiskDataVersionControl })));
-const IntegrationMarketplace = lazy(() => import('@/components/IntegrationMarketplace').then((m) => ({ default: m.IntegrationMarketplace })));
+const BoardReport = lazy(() => import('@/components/crq/BoardReport').then((m) => ({ default: m.BoardReport })));
 
 export default function Dashboard() {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('overview');
   const { user, signOut, currentTenant } = useAuth();
   const entities = useEntities();
@@ -73,11 +65,15 @@ export default function Dashboard() {
               <div className="flex items-center space-x-2">
                 <img src="/assets/icononly_transparent_nobuffer_variant_1.png" alt="Aegis TRC Logo" className="h-8 w-8" />
                 <h1 className="text-2xl font-bold text-white">Aegis TRC</h1>
-                <LicenseDisplay />
               </div>
               <TenantSwitcher />
             </div>
             <div className="flex items-center space-x-4">
+              {user?.isPlatformAdmin && (
+                <Button variant="outline" size="sm" onClick={() => navigate('/admin')} className="border-slate-600 text-blue-800 hover:bg-slate-700">
+                  Platform console
+                </Button>
+              )}
               <span className="text-slate-300">{user?.email}</span>
               <Button variant="outline" size="sm" onClick={handleSignOut} className="border-slate-600 text-blue-800 hover:bg-slate-700">
                 <LogOut className="h-4 w-4 mr-2" />
@@ -119,13 +115,13 @@ export default function Dashboard() {
               Assets
             </TabsTrigger>
             <TabsTrigger value="crq" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
-              CRQ Analytics
+              Scenarios
             </TabsTrigger>
             <TabsTrigger value="costing" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
               Costing
             </TabsTrigger>
             <TabsTrigger value="debt" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
-              Tech Debt
+              Security Debt
             </TabsTrigger>
             <TabsTrigger value="reports" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white">
               Reports
@@ -159,17 +155,9 @@ export default function Dashboard() {
               </CardContent>
             </Card>
 
-            <SampleDataNotice what="The cost overview and trend chart below" />
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              <CostOverviewCard />
-              <Card className="lg:col-span-2 bg-slate-800/50 border-slate-700">
-                <CardHeader>
-                  <CardTitle className="text-white">Threat Trends (Last 30 Days)</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <TrendChart />
-                </CardContent>
-              </Card>
+              <EventsByTierCard />
+              <RiskTrendCard />
             </div>
           </TabsContent>
 
@@ -187,26 +175,7 @@ export default function Dashboard() {
           </TabsContent>
 
           <TabsContent value="crq" className="space-y-6">
-            <div className="grid grid-cols-1 gap-6">
-              <ScenarioWorkspace />
-              <SampleDataNotice what="The model-template and quantification screens below" />
-              <div className="space-y-6">
-                <CRQQuantificationEngine />
-                <CRQModelTemplateEngine />
-              </div>
-              
-              {/* Data Processing Section */}
-              <div className="space-y-6">
-                <div className="border-t border-slate-700 pt-6">
-                  <h2 className="text-xl font-semibold text-white mb-6">Data Processing & Correlation</h2>
-                  <div className="space-y-6">
-                    <RiskDataOntologyNormalizer />
-                    <ThreatAssetCorrelationEngine />
-                    <RiskDataVersionControl />
-                  </div>
-                </div>
-              </div>
-            </div>
+            <ScenarioWorkspace />
           </TabsContent>
 
           <TabsContent value="costing">
@@ -214,19 +183,15 @@ export default function Dashboard() {
           </TabsContent>
 
           <TabsContent value="debt" className="space-y-6">
-            <SampleDataNotice what="Tech Debt" />
-            <TechnicalDebtTracker />
+            <SecurityDebt />
           </TabsContent>
 
           <TabsContent value="reports" className="space-y-6">
-            <SampleDataNotice what="Reports" />
-            <ReportsView />
+            <BoardReport />
           </TabsContent>
 
           <TabsContent value="integrations" className="space-y-6">
             <ConnectorsPanel />
-            <SampleDataNotice what="The integration marketplace" />
-            <IntegrationMarketplace />
           </TabsContent>
 
           <TabsContent value="access" className="space-y-6">
@@ -245,8 +210,6 @@ export default function Dashboard() {
             <CurrencyApprovals />
             <ModelParametersPanel />
             <ParameterApprovals />
-            <SampleDataNotice what="The configuration profile below" />
-            <ConfigurationProfile />
           </TabsContent>
         </Tabs>
         </Suspense>

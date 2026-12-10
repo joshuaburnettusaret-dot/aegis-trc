@@ -553,6 +553,15 @@ check('taxonomy seeded (8 asset classes)', refData?.length === 8);
   check('platform admin removes the identity provider', del.status === 204, String(del.status));
 }
 
+// Platform console: counts per organisation for platform admins only.
+{
+  const { data: ov } = await pat.client.rpc('platform_overview');
+  const rowA = (ov ?? []).find((r) => r.tenant_id === tA);
+  check('platform admin sees organisation counts', !!rowA && typeof rowA.members === 'number' && rowA.members >= 2, JSON.stringify(rowA));
+  const { data: ovA } = await alice.client.rpc('platform_overview');
+  check('customers cannot see the platform overview', (ovA ?? []).length === 0);
+}
+
 // Gateway and API defaults
 const page = await fetch(`${url}/`);
 const csp = page.headers.get('content-security-policy') ?? '';

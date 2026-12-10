@@ -45,6 +45,20 @@ export function useLatestRiskRun() {
       .order('created_at', { ascending: false }).limit(1)))[0] ?? null, { enabled: !!t });
 }
 
+export interface RiskRunSummary { id: string; created_at: string; mean: number; p50: number; p90: number; currency: 'USD' | 'EUR'; open_findings: number; trigger: string; params_version: string }
+
+/** Headline results of past risk runs (no per-asset detail), oldest first. */
+export function useRiskHistory(days = 180) {
+  const t = useTenantId();
+  return useQuery(['risk-history', t, days], async () => {
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    const rows = unwrap<RiskRunSummary[]>(await getSupabase().from('risk_runs')
+      .select('id,created_at,mean,p50,p90,currency,open_findings,trigger,params_version')
+      .eq('tenant_id', t).gte('created_at', since).order('created_at', { ascending: false }).limit(500));
+    return rows.map((r) => ({ ...r, mean: Number(r.mean), p50: Number(r.p50), p90: Number(r.p90) })).reverse();
+  }, { enabled: !!t });
+}
+
 export function useRecomputeRisk() {
   const t = useTenantId();
   const qc = useQueryClient();

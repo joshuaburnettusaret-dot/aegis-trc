@@ -200,6 +200,9 @@ class Query implements PromiseLike<Result> {
   eq(col: string, val: unknown) { this.filters.push((r) => r[col] === val); return this; }
   /** PostgREST or-filters are not interpreted offline; the preview holds only the demo tenant's rows anyway. */
   or(_expr: string) { return this; }
+  gte(col: string, val: unknown) { this.filters.push((r) => String(r[col]) >= String(val)); return this; }
+  lte(col: string, val: unknown) { this.filters.push((r) => String(r[col]) <= String(val)); return this; }
+  in(col: string, vals: unknown[]) { this.filters.push((r) => vals.includes(r[col])); return this; }
   order(col: string, opts?: { ascending?: boolean }) { this.sort = { col, asc: opts?.ascending !== false }; return this; }
   limit(n: number) { this.max = n; return this; }
   single() { this.one = true; return this; }
